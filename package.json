@@ -1,0 +1,17 @@
+{
+  "name": "tripsend",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun --filter './apps/*' dev",
+    "build": "bun --filter './apps/*' build",
+    "typecheck": "bun --filter '*' typecheck"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  }
+}
