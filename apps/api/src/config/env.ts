@@ -1,0 +1,42 @@
+import { t } from "elysia";
+import { Value } from "@sinclair/typebox/value";
+
+const envSchema = t.Object({
+  PORT: t.Number({ default: 4000 }),
+  NODE_ENV: t.Union(
+    [t.Literal("development"), t.Literal("production"), t.Literal("test")],
+    { default: "development" },
+  ),
+  DATABASE_URL: t.String({ minLength: 1 }),
+  GOOGLE_CLIENT_ID: t.String({ minLength: 1 }),
+  GOOGLE_CLIENT_SECRET: t.String({ minLength: 1 }),
+  GOOGLE_REDIRECT_URI: t.String({ minLength: 1 }),
+  JWT_SECRET: t.String({ minLength: 32 }),
+  FRONTEND_URL: t.String({ minLength: 1 }),
+});
+
+function loadEnv() {
+  const raw = {
+    PORT: process.env.PORT ? Number(process.env.PORT) : undefined,
+    NODE_ENV: process.env.NODE_ENV,
+    DATABASE_URL: process.env.DATABASE_URL,
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    GOOGLE_REDIRECT_URI: process.env.GOOGLE_REDIRECT_URI,
+    JWT_SECRET: process.env.JWT_SECRET,
+    FRONTEND_URL: process.env.FRONTEND_URL,
+  };
+
+  const withDefaults = Value.Default(envSchema, raw);
+
+  if (!Value.Check(envSchema, withDefaults)) {
+    const errors = [...Value.Errors(envSchema, withDefaults)].map(
+      (err) => `${err.path} ${err.message}`,
+    );
+    throw new Error(`Invalid environment variables:\n${errors.join("\n")}`);
+  }
+
+  return withDefaults;
+}
+
+export const env = loadEnv();
