@@ -1,0 +1,47 @@
+export class AppError extends Error {
+  status: number;
+  code: string;
+
+  constructor(message: string, status: number, code: string) {
+    super(message);
+    this.name = "AppError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class NotFoundError extends AppError {
+  constructor(message = "Not found") {
+    super(message, 404, "NOT_FOUND");
+  }
+}
+
+export class ForbiddenError extends AppError {
+  constructor(message = "Forbidden") {
+    super(message, 403, "FORBIDDEN");
+  }
+}
+
+export class InvalidInviteError extends AppError {
+  constructor(message = "Invalid invite") {
+    super(message, 400, "INVITE_INVALID");
+  }
+}
+
+export class InviteExpiredError extends AppError {
+  constructor() {
+    super("Invite has expired", 410, "INVITE_EXPIRED");
+  }
+}
+
+export class InviteRevokedError extends AppError {
+  constructor() {
+    super("Invite has been revoked", 410, "INVITE_REVOKED");
+  }
+}
+
+export class InviteExhaustedError extends AppError {
+  constructor() {
+    super("Invite has reached its usage limit", 410, "INVITE_EXHAUSTED");
+  }
+}
