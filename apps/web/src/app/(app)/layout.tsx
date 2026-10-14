@@ -8,8 +8,10 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/s
 import { useAuth } from "@/lib/auth/auth-context";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
+  
   const { status } = useAuth();
   const router = useRouter();
+  
 
   useEffect(() => {
     if (status === "unauthenticated") {

@@ -14,11 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarFooter, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { useAuth } from "@/lib/auth/auth-context";
-
-function initialsFor(name: string | null, email: string): string {
-  const source = name?.trim() || email;
-  return source.slice(0, 2).toUpperCase();
-}
+import { initialsFor } from "@/lib/initials";
 
 export function UserMenu() {
   const { user, signOut } = useAuth();

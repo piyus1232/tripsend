@@ -9,12 +9,30 @@ export interface Trip {
   updatedAt: string;
 }
 
+export interface TripWithMemberCount extends Trip {
+  memberCount: number;
+}
+
 export interface TripMembership {
   id: string;
   tripId: string;
   userId: string;
   permissions: "owner" | "member";
   createdAt: string;
+}
+
+export interface TripMemberWithUser {
+  userId: string;
+  name: string | null;
+  email: string;
+  avatarUrl: string | null;
+  permissions: "owner" | "member";
+  joinedAt: string;
+}
+
+export interface TripDetail extends Trip {
+  members: TripMemberWithUser[];
+  memberCount: number;
 }
 
 export interface CreateTripResult {
@@ -60,4 +78,12 @@ export function joinViaInvite(token: string): Promise<JoinViaInviteResult> {
     method: "POST",
     body: JSON.stringify({ token }),
   });
+}
+
+export function getTrip(tripId: string): Promise<TripDetail> {
+  return apiFetch<TripDetail>(`/trips/${tripId}`);
+}
+
+export function listTrips(): Promise<{ trips: TripWithMemberCount[] }> {
+  return apiFetch<{ trips: TripWithMemberCount[] }>("/trips");
 }

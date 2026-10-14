@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tripMembers, trips } from "@/models";
-import { createTrip } from "@/services/trip.service";
+import { createTrip, getTripById, listTripsForUser } from "@/services/trip.service";
 import { createTestUser } from "../helpers/test-auth";
 
 describe("createTrip", () => {
@@ -47,5 +47,63 @@ describe("createTrip", () => {
       .limit(1);
 
     expect(persisted).toBeUndefined();
+  });
+});
+
+describe("getTripById", () => {
+  it("returns the trip with its members for a member", async () => {
+    const user = await createTestUser();
+    const { trip } = await createTrip(user.id, "Detail Test Trip");
+
+    const fetched = await getTripById(trip.id, user.id);
+
+    expect(fetched.id).toBe(trip.id);
+    expect(fetched.name).toBe("Detail Test Trip");
+    expect(fetched.memberCount).toBe(1);
+    expect(fetched.members).toHaveLength(1);
+    expect(fetched.members[0]?.userId).toBe(user.id);
+    expect(fetched.members[0]?.permissions).toBe("owner");
+  });
+
+  it("throws NotFoundError for a non-existent trip", async () => {
+    const user = await createTestUser();
+
+    await expect(getTripById(crypto.randomUUID(), user.id)).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
+  it("throws ForbiddenError for a user who isn't a member", async () => {
+    const owner = await createTestUser();
+    const outsider = await createTestUser();
+    const { trip } = await createTrip(owner.id, "Private Trip");
+
+    await expect(getTripById(trip.id, outsider.id)).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+});
+
+describe("listTripsForUser", () => {
+  it("returns only trips the user is a member of, with member counts", async () => {
+    const user = await createTestUser();
+    const other = await createTestUser();
+
+    const { trip: tripA } = await createTrip(user.id, "List Trip A");
+    await createTrip(other.id, "List Trip B");
+
+    const result = await listTripsForUser(user.id);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.id).toBe(tripA.id);
+    expect(result[0]?.memberCount).toBe(1);
+  });
+
+  it("returns an empty array for a user with no trips", async () => {
+    const user = await createTestUser();
+
+    const result = await listTripsForUser(user.id);
+
+    expect(result).toEqual([]);
   });
 });

@@ -27,3 +27,17 @@ export interface JoinViaInviteResult {
   membership: TripMemberRow;
   alreadyMember: boolean;
 }
+
+export interface TripMemberWithUser {
+  userId: string;
+  name: string | null;
+  email: string;
+  avatarUrl: string | null;
+  permissions: "owner" | "member";
+  joinedAt: Date;
+}
+
+export interface TripDetail extends TripRow {
+  members: TripMemberWithUser[];
+  memberCount: number;
+}

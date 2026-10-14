@@ -20,6 +20,7 @@ export function CreateTripForm() {
     handleSubmit,
     formState: { errors, isSubmitting },
     setError,
+    reset
   } = useForm<CreateTripInput>({
     resolver: zodResolver(createTripSchema),
     defaultValues: { name: "" },
@@ -28,9 +29,8 @@ export function CreateTripForm() {
   async function onSubmit(values: CreateTripInput) {
     try {
       const result = await createTrip(values.name);
-      router.push(
-        `/trips/${result.trip.id}/invite?name=${encodeURIComponent(result.trip.name)}`,
-      );
+      reset();
+      router.push(`/trips/${result.trip.id}`);
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Something went wrong. Try again.";
       setError("root", { message });
@@ -73,7 +73,7 @@ export function CreateTripForm() {
 
           <Button type="submit" disabled={isSubmitting} className="w-full">
             {isSubmitting && <Loader2 className="animate-spin" />}
-            Create trip
+            {isSubmitting ? "Creating trip..." : "Create trip"}
           </Button>
         </form>
       </CardContent>

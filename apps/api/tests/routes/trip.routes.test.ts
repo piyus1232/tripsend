@@ -146,3 +146,109 @@ describe("POST /trips/:tripId/invites and POST /invites/join", () => {
     expect(response.status).toBe(401);
   });
 });
+
+describe("GET /trips", () => {
+  it("rejects requests without a session cookie", async () => {
+    const response = await app.handle(new Request("http://localhost/trips"));
+    expect(response.status).toBe(401);
+  });
+
+  it("lists only trips the authenticated user belongs to", async () => {
+    const user = await createTestUser();
+    const cookie = await sessionCookieFor(user);
+
+    await app.handle(
+      new Request("http://localhost/trips", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookie },
+        body: JSON.stringify({ name: "List Route Trip" }),
+      }),
+    );
+
+    const response = await app.handle(
+      new Request("http://localhost/trips", { headers: { Cookie: cookie } }),
+    );
+    const body = (await response.json()) as {
+      data: { trips: Array<{ name: string; memberCount: number }> };
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.data.trips.some((t) => t.name === "List Route Trip")).toBe(true);
+  });
+});
+
+describe("GET /trips/:tripId", () => {
+  it("rejects requests without a session cookie", async () => {
+    const response = await app.handle(
+      new Request(`http://localhost/trips/${crypto.randomUUID()}`),
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it("returns 404 for a non-existent trip", async () => {
+    const user = await createTestUser();
+    const cookie = await sessionCookieFor(user);
+
+    const response = await app.handle(
+      new Request(`http://localhost/trips/${crypto.randomUUID()}`, {
+        headers: { Cookie: cookie },
+      }),
+    );
+
+    expect(response.status).toBe(404);
+  });
+
+  it("returns 403 for a user who isn't a member", async () => {
+    const owner = await createTestUser();
+    const ownerCookie = await sessionCookieFor(owner);
+
+    const createRes = await app.handle(
+      new Request("http://localhost/trips", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: ownerCookie },
+        body: JSON.stringify({ name: "Detail Route Trip" }),
+      }),
+    );
+    const createBody = (await createRes.json()) as { data: { trip: { id: string } } };
+
+    const outsider = await createTestUser();
+    const outsiderCookie = await sessionCookieFor(outsider);
+
+    const response = await app.handle(
+      new Request(`http://localhost/trips/${createBody.data.trip.id}`, {
+        headers: { Cookie: outsiderCookie },
+      }),
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  it("returns the trip for a member", async () => {
+    const user = await createTestUser();
+    const cookie = await sessionCookieFor(user);
+
+    const createRes = await app.handle(
+      new Request("http://localhost/trips", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookie },
+        body: JSON.stringify({ name: "Fetchable Trip" }),
+      }),
+    );
+    const createBody = (await createRes.json()) as { data: { trip: { id: string } } };
+
+    const response = await app.handle(
+      new Request(`http://localhost/trips/${createBody.data.trip.id}`, {
+        headers: { Cookie: cookie },
+      }),
+    );
+    const body = (await response.json()) as {
+      data: { name: string; memberCount: number; members: Array<{ userId: string; permissions: string }> };
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.data.name).toBe("Fetchable Trip");
+    expect(body.data.memberCount).toBe(1);
+    expect(body.data.members).toHaveLength(1);
+    expect(body.data.members[0]?.permissions).toBe("owner");
+  });
+});

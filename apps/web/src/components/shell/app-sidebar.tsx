@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { Luggage, Plus } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { TripSendLogo } from "@/components/brand/trip-send-logo";
@@ -19,6 +19,7 @@ import { UserMenu } from "@/components/shell/user-menu";
 export function AppSidebar() {
   const pathname = usePathname();
   const isNewTripActive = pathname === "/trips/new";
+  const isMyTripsActive = pathname === "/trips" || (pathname.startsWith("/trips/") && !isNewTripActive);
 
   return (
     <Sidebar collapsible="icon">
@@ -31,12 +32,22 @@ export function AppSidebar() {
             <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarMenuButton
+                  isActive={isMyTripsActive}
+                  tooltip="My trips"
+                  render={<Link href="/trips" />}
+                >
+                  <Luggage className="size-4" />
+                  <span>My trips</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
                   isActive={isNewTripActive}
-                  tooltip="New trip"
+                  tooltip="Create trip"
                   render={<Link href="/trips/new" />}
                 >
                   <Plus className="size-4" />
-                  <span>New trip</span>
+                  <span>Create trip</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>
