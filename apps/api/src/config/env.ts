@@ -13,6 +13,10 @@ const envSchema = t.Object({
   GOOGLE_REDIRECT_URI: t.String({ minLength: 1 }),
   JWT_SECRET: t.String({ minLength: 32 }),
   FRONTEND_URL: t.String({ minLength: 1 }),
+  R2_ACCOUNT_ID: t.String({ minLength: 1 }),
+  R2_ACCESS_KEY_ID: t.String({ minLength: 1 }),
+  R2_SECRET_ACCESS_KEY: t.String({ minLength: 1 }),
+  R2_BUCKET_NAME: t.String({ minLength: 1 }),
 });
 
 function loadEnv() {
@@ -25,6 +29,10 @@ function loadEnv() {
     GOOGLE_REDIRECT_URI: process.env.GOOGLE_REDIRECT_URI,
     JWT_SECRET: process.env.JWT_SECRET,
     FRONTEND_URL: process.env.FRONTEND_URL,
+    R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
+    R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
+    R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
+    R2_BUCKET_NAME: process.env.R2_BUCKET_NAME,
   };
 
   const withDefaults = Value.Default(envSchema, raw);

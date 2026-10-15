@@ -2,8 +2,12 @@ export * from "./user.model";
 export * from "./trip.model";
 export * from "./trip-member.model";
 export * from "./trip-invite.model";
+export * from "./trip-media.model";
+export * from "./trip-media-favorite.model";
 
 import { tripInvites } from "./trip-invite.model";
+import { tripMediaFavorites } from "./trip-media-favorite.model";
+import { tripMedia } from "./trip-media.model";
 import { tripMembers } from "./trip-member.model";
 import { trips } from "./trip.model";
 import { users } from "./user.model";
@@ -13,4 +17,6 @@ export const schema = {
   trips,
   tripMembers,
   tripInvites,
+  tripMedia,
+  tripMediaFavorites,
 };

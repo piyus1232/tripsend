@@ -1,16 +1,17 @@
 "use client";
 
-import { AlertCircle, ArrowLeft, Calendar, Check, Link2, Lock, SearchX, Users } from "lucide-react";
+import { AlertCircle, ArrowLeft, Check, ImageIcon, Link2, Lock, SearchX } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { buttonVariants } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TripStatusBadge } from "@/components/trips/trip-status-badge";
+import { TripMediaSection } from "@/components/media/trip-media-section";
 import { ApiError } from "@/lib/api/client";
+import type { TripMedia } from "@/lib/api/media";
 import { getTrip, type TripDetail as TripDetailData } from "@/lib/api/trips";
 import { useAuth } from "@/lib/auth/auth-context";
 import { formatDate } from "@/lib/format";
@@ -25,6 +26,8 @@ type State =
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const MAX_VISIBLE_AVATARS = 4;
 
 function BackToTrips() {
   return (
@@ -43,11 +46,31 @@ function BackToTrips() {
   );
 }
 
+function CoverThumb({ url }: { url?: string }) {
+  if (url) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- remote R2 presigned URL, not a static/known domain for next/image
+      <img
+        src={url}
+        alt=""
+        className="size-16 shrink-0 rounded-xl object-cover sm:size-20"
+      />
+    );
+  }
+
+  return (
+    <div className="flex size-16 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary/15 to-primary/5 text-muted-foreground sm:size-20">
+      <ImageIcon className="size-6" />
+    </div>
+  );
+}
+
 export function TripDetail({ tripId }: { tripId: string }) {
   const { status: authStatus, user } = useAuth();
   const router = useRouter();
   const isValidId = UUID_PATTERN.test(tripId);
   const [state, setState] = useState<State>({ status: "loading" });
+  const [coverUrl, setCoverUrl] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     if (authStatus !== "authenticated" || !isValidId) return;
@@ -75,6 +98,11 @@ export function TripDetail({ tripId }: { tripId: string }) {
       active = false;
     };
   }, [tripId, authStatus, isValidId, router]);
+
+  function handleMediaLoaded(media: TripMedia[]) {
+    const firstImage = media.find((item) => item.mimeType.startsWith("image/"));
+    setCoverUrl(firstImage?.url);
+  }
 
   if (!isValidId) {
     return (
@@ -134,95 +162,88 @@ export function TripDetail({ tripId }: { tripId: string }) {
   }
 
   const { trip } = state;
+  const isTripOwner = trip.members.some(
+    (member) => member.userId === user?.id && member.permissions === "owner",
+  );
+  const visibleMembers = trip.members.slice(0, MAX_VISIBLE_AVATARS);
+  const hiddenMemberCount = trip.members.length - visibleMembers.length;
 
   return (
-    <div className="flex max-w-5xl flex-col gap-6">
-      <div className="flex flex-col gap-3">
+    <div className="flex max-w-7xl flex-col gap-8">
+      <div className="flex flex-col gap-4">
         <BackToTrips />
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">{trip.name}</h1>
-            <p className="text-sm text-muted-foreground">Created {formatDate(trip.createdAt)}</p>
-          </div>
-          <TripStatusBadge status={trip.status} />
-        </div>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="flex flex-col gap-6 lg:col-span-2">
-          <div className="grid grid-cols-2 gap-4">
-            <Card className="gap-1 py-4">
-              <CardContent className="flex flex-col gap-1 px-4">
-                <Users className="size-4 text-muted-foreground" />
-                <span className="text-2xl font-semibold text-foreground">{trip.memberCount}</span>
-                <span className="text-xs text-muted-foreground">
-                  {trip.memberCount === 1 ? "Member" : "Members"}
-                </span>
-              </CardContent>
-            </Card>
-            <Card className="gap-1 py-4">
-              <CardContent className="flex flex-col gap-1 px-4">
-                <Calendar className="size-4 text-muted-foreground" />
-                <span className="text-2xl font-semibold text-foreground">
-                  {new Date(trip.createdAt).toLocaleDateString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                  })}
-                </span>
-                <span className="text-xs text-muted-foreground">Created</span>
-              </CardContent>
-            </Card>
-          </div>
-
-          <div className="flex flex-col gap-3">
-            <h2 className="text-sm font-medium text-foreground">Trip members</h2>
-            <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
-              {trip.members.map((member) => (
-                <div key={member.userId} className="flex items-center gap-3 px-4 py-3">
-                  <Avatar className="size-9">
-                    <AvatarImage src={member.avatarUrl ?? undefined} alt="" />
-                    <AvatarFallback className="text-xs">
-                      {initialsFor(member.name, member.email)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="flex-1 overflow-hidden">
-                    <p className="truncate text-sm font-medium text-foreground">
-                      {member.name ?? member.email}
-                    </p>
-                    <p className="text-xs text-muted-foreground capitalize">{member.permissions}</p>
-                  </div>
-                  {user?.id === member.userId && (
-                    <Check className="size-4 shrink-0 text-primary" aria-label="You" />
-                  )}
-                </div>
-              ))}
+        <div className="flex flex-wrap items-center justify-between gap-6">
+          <div className="flex items-center gap-4">
+            <CoverThumb url={coverUrl} />
+            <div>
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+                  {trip.name}
+                </h1>
+                <TripStatusBadge status={trip.status} />
+              </div>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Created {formatDate(trip.createdAt)} · {trip.memberCount}{" "}
+                {trip.memberCount === 1 ? "member" : "members"}
+              </p>
             </div>
           </div>
-        </div>
 
-        <div className="lg:col-span-1">
-          <Card className="lg:sticky lg:top-6">
-            <CardContent className="flex flex-col gap-4">
-              <div className="flex items-center gap-3">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                  <Link2 className="size-4" />
+          <div className="flex items-center gap-3">
+            <div className="flex -space-x-2">
+              {visibleMembers.map((member) => (
+                <Avatar key={member.userId} className="size-8 border-2 border-background">
+                  <AvatarImage src={member.avatarUrl ?? undefined} alt="" />
+                  <AvatarFallback className="text-xs">
+                    {initialsFor(member.name, member.email)}
+                  </AvatarFallback>
+                </Avatar>
+              ))}
+              {hiddenMemberCount > 0 && (
+                <span className="flex size-8 items-center justify-center rounded-full border-2 border-background bg-muted text-xs font-medium text-muted-foreground">
+                  +{hiddenMemberCount}
                 </span>
-                <div>
-                  <p className="text-sm font-medium text-foreground">Invite your friends</p>
-                  <p className="text-xs text-muted-foreground">Plan your next trip together.</p>
-                </div>
-              </div>
-              <Link
-                href={`/trips/${trip.id}/invite`}
-                className={buttonVariants({ className: "w-full" })}
-              >
-                <Link2 />
-                Invite members
-              </Link>
-            </CardContent>
-          </Card>
+              )}
+            </div>
+            <Link href={`/trips/${trip.id}/invite`} className={buttonVariants({ variant: "outline" })}>
+              <Link2 />
+              Invite members
+            </Link>
+          </div>
         </div>
       </div>
+
+      <div className="flex flex-col gap-3">
+        <h2 className="text-sm font-medium text-foreground">Trip members</h2>
+        <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
+          {trip.members.map((member) => (
+            <div key={member.userId} className="flex items-center gap-3 px-4 py-3">
+              <Avatar className="size-9">
+                <AvatarImage src={member.avatarUrl ?? undefined} alt="" />
+                <AvatarFallback className="text-xs">
+                  {initialsFor(member.name, member.email)}
+                </AvatarFallback>
+              </Avatar>
+              <div className="flex-1 overflow-hidden">
+                <p className="truncate text-sm font-medium text-foreground">
+                  {member.name ?? member.email}
+                </p>
+                <p className="text-xs text-muted-foreground capitalize">{member.permissions}</p>
+              </div>
+              {user?.id === member.userId && (
+                <Check className="size-4 shrink-0 text-primary" aria-label="You" />
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <TripMediaSection
+        tripId={trip.id}
+        currentUserId={user?.id}
+        isTripOwner={isTripOwner}
+        onMediaLoaded={handleMediaLoaded}
+      />
     </div>
   );
 }

@@ -2,10 +2,12 @@ import { Elysia } from "elysia";
 import { authRoutes } from "./auth.routes";
 import { healthRoutes } from "./health.routes";
 import { inviteRoutes } from "./invite.routes";
+import { mediaRoutes } from "./media.routes";
 import { tripRoutes } from "./trip.routes";
 
 export const routes = new Elysia()
   .use(healthRoutes)
   .use(authRoutes)
   .use(tripRoutes)
-  .use(inviteRoutes);
+  .use(inviteRoutes)
+  .use(mediaRoutes);

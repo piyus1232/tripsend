@@ -45,3 +45,15 @@ export class InviteExhaustedError extends AppError {
     super("Invite has reached its usage limit", 410, "INVITE_EXHAUSTED");
   }
 }
+
+export class InvalidMediaError extends AppError {
+  constructor(message = "Invalid file metadata") {
+    super(message, 400, "MEDIA_INVALID");
+  }
+}
+
+export class UploadVerificationError extends AppError {
+  constructor(message = "Upload could not be verified") {
+    super(message, 422, "MEDIA_UPLOAD_UNVERIFIED");
+  }
+}
