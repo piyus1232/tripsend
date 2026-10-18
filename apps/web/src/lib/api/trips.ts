@@ -87,3 +87,28 @@ export function getTrip(tripId: string): Promise<TripDetail> {
 export function listTrips(): Promise<{ trips: TripWithMemberCount[] }> {
   return apiFetch<{ trips: TripWithMemberCount[] }>("/trips");
 }
+
+export function renameTrip(tripId: string, name: string): Promise<Trip> {
+  return apiFetch<Trip>(`/trips/${tripId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function deleteTrip(tripId: string): Promise<{ deleted: boolean }> {
+  return apiFetch<{ deleted: boolean }>(`/trips/${tripId}`, {
+    method: "DELETE",
+  });
+}
+
+export function removeMember(tripId: string, userId: string): Promise<{ removed: boolean }> {
+  return apiFetch<{ removed: boolean }>(`/trips/${tripId}/members/${userId}`, {
+    method: "DELETE",
+  });
+}
+
+export function leaveTrip(tripId: string): Promise<{ left: boolean }> {
+  return apiFetch<{ left: boolean }>(`/trips/${tripId}/leave`, {
+    method: "POST",
+  });
+}

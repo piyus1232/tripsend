@@ -1,18 +1,30 @@
 "use client";
 
-import { AlertCircle, ArrowLeft, Check, ImageIcon, Link2, Lock, SearchX } from "lucide-react";
+import { AlertCircle, ArrowLeft, Check, ImageIcon, Link2, Loader2, Lock, SearchX, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { TripActionsMenu } from "@/components/trips/trip-actions-menu";
 import { TripStatusBadge } from "@/components/trips/trip-status-badge";
 import { TripMediaSection } from "@/components/media/trip-media-section";
 import { ApiError } from "@/lib/api/client";
 import type { TripMedia } from "@/lib/api/media";
-import { getTrip, type TripDetail as TripDetailData } from "@/lib/api/trips";
+import { getTrip, removeMember, type TripDetail as TripDetailData } from "@/lib/api/trips";
 import { useAuth } from "@/lib/auth/auth-context";
 import { formatDate } from "@/lib/format";
 import { initialsFor } from "@/lib/initials";
@@ -65,6 +77,65 @@ function CoverThumb({ url }: { url?: string }) {
   );
 }
 
+function RemoveMemberButton({
+  tripId,
+  member,
+  onRemoved,
+}: {
+  tripId: string;
+  member: { userId: string; name: string | null; email: string };
+  onRemoved: (userId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [removing, setRemoving] = useState(false);
+
+  async function handleRemove() {
+    setRemoving(true);
+    try {
+      await removeMember(tripId, member.userId);
+      onRemoved(member.userId);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't remove member";
+      toast.error(message);
+      setRemoving(false);
+      setOpen(false);
+    }
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={`Remove ${member.name ?? member.email}`}
+        onClick={() => setOpen(true)}
+        className="shrink-0 text-muted-foreground hover:text-destructive"
+      >
+        <X className="size-4" />
+      </Button>
+      <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {member.name ?? member.email}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              They&apos;ll lose access to this trip and its photos. They can rejoin later with a
+              new invite link.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={removing}>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={removing} onClick={handleRemove}>
+              {removing && <Loader2 className="animate-spin" />}
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
 export function TripDetail({ tripId }: { tripId: string }) {
   const { status: authStatus, user } = useAuth();
   const router = useRouter();
@@ -102,6 +173,25 @@ export function TripDetail({ tripId }: { tripId: string }) {
   function handleMediaLoaded(media: TripMedia[]) {
     const firstImage = media.find((item) => item.mimeType.startsWith("image/"));
     setCoverUrl(firstImage?.url);
+  }
+
+  function handleRenamed(name: string) {
+    setState((prev) => (prev.status === "ready" ? { status: "ready", trip: { ...prev.trip, name } } : prev));
+  }
+
+  function handleMemberRemoved(userId: string) {
+    setState((prev) =>
+      prev.status === "ready"
+        ? {
+            status: "ready",
+            trip: {
+              ...prev.trip,
+              members: prev.trip.members.filter((member) => member.userId !== userId),
+              memberCount: prev.trip.memberCount - 1,
+            },
+          }
+        : prev,
+    );
   }
 
   if (!isValidId) {
@@ -209,6 +299,12 @@ export function TripDetail({ tripId }: { tripId: string }) {
               <Link2 />
               Invite members
             </Link>
+            <TripActionsMenu
+              tripId={trip.id}
+              tripName={trip.name}
+              isTripOwner={isTripOwner}
+              onRenamed={handleRenamed}
+            />
           </div>
         </div>
       </div>
@@ -232,6 +328,13 @@ export function TripDetail({ tripId }: { tripId: string }) {
               </div>
               {user?.id === member.userId && (
                 <Check className="size-4 shrink-0 text-primary" aria-label="You" />
+              )}
+              {isTripOwner && member.permissions !== "owner" && (
+                <RemoveMemberButton
+                  tripId={trip.id}
+                  member={member}
+                  onRemoved={handleMemberRemoved}
+                />
               )}
             </div>
           ))}

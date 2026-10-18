@@ -1,8 +1,9 @@
-import { asc, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tripMembers, trips, users } from "@/models";
-import type { CreateTripResult, TripDetail, TripRow } from "@/types";
-import { ForbiddenError, NotFoundError } from "@/utils/errors";
+import { deleteAllMediaObjectsForTrip } from "@/services/media.service";
+import type { CreateTripResult, TripDetail, TripMemberRow, TripRow } from "@/types";
+import { ForbiddenError, InvalidTripError, NotFoundError } from "@/utils/errors";
 
 const MAX_TRIP_NAME_LENGTH = 100;
 
@@ -99,4 +100,112 @@ export async function listTripsForUser(
     ...row.trip,
     memberCount: countByTripId.get(row.trip.id) ?? 0,
   }));
+}
+
+async function requireOwnership(tripId: string, requesterId: string): Promise<TripMemberRow> {
+  const [trip] = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+  if (!trip) {
+    throw new NotFoundError("Trip not found");
+  }
+
+  const [membership] = await db
+    .select()
+    .from(tripMembers)
+    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, requesterId)))
+    .limit(1);
+  if (!membership) {
+    throw new ForbiddenError("You are not a member of this trip");
+  }
+
+  if (membership.permissions !== "owner") {
+    throw new ForbiddenError("Only the trip owner can do this");
+  }
+
+  return membership;
+}
+
+export async function renameTrip(
+  tripId: string,
+  requesterId: string,
+  rawName: string,
+): Promise<TripRow> {
+  await requireOwnership(tripId, requesterId);
+  const name = normalizeTripName(rawName);
+  if (!name) {
+    throw new InvalidTripError("Trip name cannot be empty");
+  }
+
+  const [updated] = await db
+    .update(trips)
+    .set({ name, updatedAt: new Date() })
+    .where(eq(trips.id, tripId))
+    .returning();
+
+  if (!updated) {
+    throw new NotFoundError("Trip not found");
+  }
+
+  return updated;
+}
+
+export async function deleteTrip(tripId: string, requesterId: string): Promise<void> {
+  await requireOwnership(tripId, requesterId);
+
+  await deleteAllMediaObjectsForTrip(tripId);
+  await db.delete(trips).where(eq(trips.id, tripId));
+}
+
+export async function removeMember(
+  tripId: string,
+  requesterId: string,
+  targetUserId: string,
+): Promise<void> {
+  await requireOwnership(tripId, requesterId);
+
+  if (targetUserId === requesterId) {
+    throw new InvalidTripError(
+      "You cannot remove yourself — delete the trip instead",
+    );
+  }
+
+  const [target] = await db
+    .select()
+    .from(tripMembers)
+    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, targetUserId)))
+    .limit(1);
+  if (!target) {
+    throw new NotFoundError("This user is not a member of the trip");
+  }
+
+  if (target.permissions === "owner") {
+    throw new InvalidTripError("The trip owner cannot be removed");
+  }
+
+  await db
+    .delete(tripMembers)
+    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, targetUserId)));
+}
+
+export async function leaveTrip(tripId: string, requesterId: string): Promise<void> {
+  const [trip] = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+  if (!trip) {
+    throw new NotFoundError("Trip not found");
+  }
+
+  const [membership] = await db
+    .select()
+    .from(tripMembers)
+    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, requesterId)))
+    .limit(1);
+  if (!membership) {
+    throw new ForbiddenError("You are not a member of this trip");
+  }
+
+  if (membership.permissions === "owner") {
+    throw new InvalidTripError("The trip owner cannot leave — delete the trip instead");
+  }
+
+  await db
+    .delete(tripMembers)
+    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, requesterId)));
 }

@@ -371,3 +371,28 @@ export async function deleteTripMediaBulk(
 
   return { deletedIds };
 }
+
+const S3_DELETE_OBJECTS_LIMIT = 1000;
+
+export async function deleteAllMediaObjectsForTrip(tripId: string): Promise<void> {
+  const rows = await db
+    .select({ objectKey: tripMedia.objectKey })
+    .from(tripMedia)
+    .where(eq(tripMedia.tripId, tripId));
+
+  if (rows.length === 0) return;
+
+  for (let i = 0; i < rows.length; i += S3_DELETE_OBJECTS_LIMIT) {
+    const chunk = rows.slice(i, i + S3_DELETE_OBJECTS_LIMIT);
+    try {
+      await r2.send(
+        new DeleteObjectsCommand({
+          Bucket: R2_BUCKET,
+          Delete: { Objects: chunk.map((row) => ({ Key: row.objectKey })) },
+        }),
+      );
+    } catch {
+      // Best-effort cleanup — the trip row delete (which cascades the DB rows) still proceeds.
+    }
+  }
+}

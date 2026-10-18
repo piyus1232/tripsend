@@ -52,6 +52,12 @@ export class InvalidMediaError extends AppError {
   }
 }
 
+export class InvalidTripError extends AppError {
+  constructor(message = "Invalid trip operation") {
+    super(message, 400, "TRIP_INVALID");
+  }
+}
+
 export class UploadVerificationError extends AppError {
   constructor(message = "Upload could not be verified") {
     super(message, 422, "MEDIA_UPLOAD_UNVERIFIED");
