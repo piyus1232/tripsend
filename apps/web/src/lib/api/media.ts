@@ -57,6 +57,16 @@ export function deleteTripMedia(tripId: string, mediaId: string): Promise<{ dele
   });
 }
 
+export function notifyMediaUploaded(
+  tripId: string,
+  mediaIds: string[],
+): Promise<{ notified: boolean }> {
+  return apiFetch<{ notified: boolean }>(`/trips/${tripId}/media/notify-upload`, {
+    method: "POST",
+    body: JSON.stringify({ mediaIds }),
+  });
+}
+
 export function deleteTripMediaBulk(
   tripId: string,
   mediaIds: string[],

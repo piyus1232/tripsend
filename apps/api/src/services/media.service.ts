@@ -8,7 +8,9 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/client";
-import { tripMedia, tripMediaFavorites, tripMembers, trips } from "@/models";
+import { tripMedia, tripMediaFavorites, tripMembers, trips, users } from "@/models";
+import { createNotifications, notificationRecipients } from "@/services/notification.service";
+import { publishNotification } from "@/services/realtime.service";
 import { R2_BUCKET, r2 } from "@/storage/client";
 import {
   MAX_BATCH_SIZE,
@@ -25,6 +27,7 @@ import {
   type TripMediaRow,
   type TripMediaWithUrl,
   type TripMemberRow,
+  type TripRow,
 } from "@/types";
 import {
   ForbiddenError,
@@ -94,22 +97,27 @@ function buildObjectKey(tripId: string, mimeType: SupportedMimeType): string {
   return `trips/${tripId}/${crypto.randomUUID()}${extension}`;
 }
 
-async function requireMembership(tripId: string, requesterId: string): Promise<TripMemberRow> {
-  const [trip] = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+async function requireMembership(
+  tripId: string,
+  requesterId: string,
+): Promise<{ trip: TripRow; membership: TripMemberRow }> {
+  const [[trip], [membership]] = await Promise.all([
+    db.select().from(trips).where(eq(trips.id, tripId)).limit(1),
+    db
+      .select()
+      .from(tripMembers)
+      .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, requesterId)))
+      .limit(1),
+  ]);
+
   if (!trip) {
     throw new NotFoundError("Trip not found");
   }
-
-  const [membership] = await db
-    .select()
-    .from(tripMembers)
-    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, requesterId)))
-    .limit(1);
   if (!membership) {
     throw new ForbiddenError("You are not a member of this trip");
   }
 
-  return membership;
+  return { trip, membership };
 }
 
 async function assertTripMembership(tripId: string, requesterId: string): Promise<void> {
@@ -307,7 +315,7 @@ export async function deleteTripMedia(
   mediaId: string,
   requesterId: string,
 ): Promise<void> {
-  const membership = await requireMembership(tripId, requesterId);
+  const { membership } = await requireMembership(tripId, requesterId);
 
   const [media] = await db.select().from(tripMedia).where(eq(tripMedia.id, mediaId)).limit(1);
   if (!media || media.tripId !== tripId) {
@@ -340,7 +348,7 @@ export async function deleteTripMediaBulk(
     throw new InvalidMediaError(`A batch can contain at most ${MAX_BATCH_SIZE} files`);
   }
 
-  const membership = await requireMembership(tripId, requesterId);
+  const { membership } = await requireMembership(tripId, requesterId);
 
   const rows = await db
     .select()
@@ -370,6 +378,65 @@ export async function deleteTripMediaBulk(
   await db.delete(tripMedia).where(inArray(tripMedia.id, deletedIds));
 
   return { deletedIds };
+}
+
+export async function notifyMediaUploaded(
+  tripId: string,
+  requesterId: string,
+  mediaIds: string[],
+): Promise<void> {
+  if (mediaIds.length === 0) return;
+
+  const { trip } = await requireMembership(tripId, requesterId);
+
+  const rows = await db
+    .select()
+    .from(tripMedia)
+    .where(
+      and(
+        eq(tripMedia.tripId, tripId),
+        eq(tripMedia.uploaderUserId, requesterId),
+        eq(tripMedia.status, "uploaded"),
+        inArray(tripMedia.id, mediaIds),
+      ),
+    );
+
+  if (rows.length === 0) return;
+
+  const [[actor], members] = await Promise.all([
+    db.select({ name: users.name, email: users.email }).from(users).where(eq(users.id, requesterId)).limit(1),
+    db.select({ userId: tripMembers.userId }).from(tripMembers).where(eq(tripMembers.tripId, tripId)),
+  ]);
+  const recipients = notificationRecipients(
+    members.map((member) => member.userId),
+    requesterId,
+  );
+
+  const hasImage = rows.some((row) =>
+    (SUPPORTED_IMAGE_MIME_TYPES as readonly string[]).includes(row.mimeType),
+  );
+  const hasVideo = rows.some((row) =>
+    (SUPPORTED_VIDEO_MIME_TYPES as readonly string[]).includes(row.mimeType),
+  );
+  const mediaKind: "photo" | "video" | "mixed" =
+    hasImage && hasVideo ? "mixed" : hasVideo ? "video" : "photo";
+
+  const created = await createNotifications(db, {
+    recipientUserIds: recipients,
+    type: "trip_media_uploaded",
+    actorUserId: requesterId,
+    tripId,
+    payload: {
+      tripName: trip.name,
+      actorDisplayName: actor?.name ?? actor?.email ?? "Someone",
+      mediaCount: rows.length,
+      mediaKind,
+    },
+  });
+
+  for (const notification of created) {
+    publishNotification(notification.recipientUserId, notification);
+  }
 }
 
 const S3_DELETE_OBJECTS_LIMIT = 1000;

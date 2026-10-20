@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
-import { tripInvites, tripMembers, trips } from "@/models";
-import type { GenerateInviteResult, JoinViaInviteResult } from "@/types";
+import { tripInvites, tripMembers, trips, users } from "@/models";
+import { createNotifications } from "@/services/notification.service";
+import { publishNotification } from "@/services/realtime.service";
+import type { GenerateInviteResult, JoinViaInviteResult, NotificationRow } from "@/types";
 import {
   ForbiddenError,
   InvalidInviteError,
@@ -73,7 +75,7 @@ export async function joinViaInvite(
 ): Promise<JoinViaInviteResult> {
   const tokenHash = hashToken(rawToken);
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [invite] = await tx
       .select()
       .from(tripInvites)
@@ -110,8 +112,16 @@ export async function joinViaInvite(
         tripId: invite.tripId,
         membership: existingMembership,
         alreadyMember: true,
+        notifications: [] as NotificationRow[],
       };
     }
+
+    // Capture existing members before inserting the new one, so the joiner is
+    // naturally excluded from their own "joined" notification.
+    const existingMembers = await tx
+      .select({ userId: tripMembers.userId })
+      .from(tripMembers)
+      .where(eq(tripMembers.tripId, invite.tripId));
 
     const [membership] = await tx
       .insert(tripMembers)
@@ -132,6 +142,30 @@ export async function joinViaInvite(
       .set({ usesCount: invite.usesCount + 1 })
       .where(eq(tripInvites.id, invite.id));
 
-    return { tripId: invite.tripId, membership, alreadyMember: false };
+    const [trip] = await tx.select().from(trips).where(eq(trips.id, invite.tripId)).limit(1);
+    const [actor] = await tx
+      .select({ name: users.name, email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    const notifications = await createNotifications(tx, {
+      recipientUserIds: existingMembers.map((member) => member.userId),
+      type: "trip_member_joined",
+      actorUserId: userId,
+      tripId: invite.tripId,
+      payload: {
+        tripName: trip?.name ?? "the trip",
+        actorDisplayName: actor?.name ?? actor?.email ?? "Someone",
+      },
+    });
+
+    return { tripId: invite.tripId, membership, alreadyMember: false, notifications };
   });
+
+  for (const notification of result.notifications) {
+    publishNotification(notification.recipientUserId, notification);
+  }
+
+  return { tripId: result.tripId, membership: result.membership, alreadyMember: result.alreadyMember };
 }

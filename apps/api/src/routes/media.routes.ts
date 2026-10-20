@@ -6,6 +6,7 @@ import {
   deleteTripMediaHandler,
   favoriteMediaHandler,
   listTripMediaHandler,
+  notifyMediaUploadedHandler,
   unfavoriteMediaHandler,
 } from "@/controllers/media.controller";
 import { requireAuth } from "@/middleware/auth.middleware";
@@ -38,6 +39,14 @@ export const mediaRoutes = new Elysia({ prefix: "/trips" })
   .get("/:tripId/media", listTripMediaHandler, {
     params: t.Object({
       tripId: t.String({ format: "uuid" }),
+    }),
+  })
+  .post("/:tripId/media/notify-upload", notifyMediaUploadedHandler, {
+    params: t.Object({
+      tripId: t.String({ format: "uuid" }),
+    }),
+    body: t.Object({
+      mediaIds: t.Array(t.String({ format: "uuid" }), { minItems: 1, maxItems: MAX_BATCH_SIZE }),
     }),
   })
   .delete("/:tripId/media/:mediaId", deleteTripMediaHandler, {

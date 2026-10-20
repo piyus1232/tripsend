@@ -2,8 +2,19 @@ import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tripMembers, trips, users } from "@/models";
 import { deleteAllMediaObjectsForTrip } from "@/services/media.service";
+import { createNotifications, notificationRecipients } from "@/services/notification.service";
+import { publishNotification } from "@/services/realtime.service";
 import type { CreateTripResult, TripDetail, TripMemberRow, TripRow } from "@/types";
 import { ForbiddenError, InvalidTripError, NotFoundError } from "@/utils/errors";
+
+async function getDisplayName(userId: string): Promise<string> {
+  const [row] = await db
+    .select({ name: users.name, email: users.email })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row?.name ?? row?.email ?? "Someone";
+}
 
 const MAX_TRIP_NAME_LENGTH = 100;
 
@@ -151,8 +162,37 @@ export async function renameTrip(
 export async function deleteTrip(tripId: string, requesterId: string): Promise<void> {
   await requireOwnership(tripId, requesterId);
 
+  const [trip] = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+  if (!trip) {
+    throw new NotFoundError("Trip not found");
+  }
+
+  const members = await db
+    .select({ userId: tripMembers.userId })
+    .from(tripMembers)
+    .where(eq(tripMembers.tripId, tripId));
+  const recipients = notificationRecipients(
+    members.map((member) => member.userId),
+    requesterId,
+  );
+  const actorDisplayName = await getDisplayName(requesterId);
+
   await deleteAllMediaObjectsForTrip(tripId);
-  await db.delete(trips).where(eq(trips.id, tripId));
+
+  const created = await db.transaction(async (tx) => {
+    await tx.delete(trips).where(eq(trips.id, tripId));
+    return createNotifications(tx, {
+      recipientUserIds: recipients,
+      type: "trip_deleted",
+      actorUserId: requesterId,
+      tripId,
+      payload: { tripName: trip.name, actorDisplayName },
+    });
+  });
+
+  for (const notification of created) {
+    publishNotification(notification.recipientUserId, notification);
+  }
 }
 
 export async function removeMember(
@@ -181,9 +221,38 @@ export async function removeMember(
     throw new InvalidTripError("The trip owner cannot be removed");
   }
 
-  await db
-    .delete(tripMembers)
-    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, targetUserId)));
+  const [trip] = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+  if (!trip) {
+    throw new NotFoundError("Trip not found");
+  }
+
+  // Unlike other trip events, removal notifies everyone currently in the trip —
+  // including the owner who performed it — per spec section 2.3.
+  const allMembers = await db
+    .select({ userId: tripMembers.userId })
+    .from(tripMembers)
+    .where(eq(tripMembers.tripId, tripId));
+  const [actorDisplayName, targetDisplayName] = await Promise.all([
+    getDisplayName(requesterId),
+    getDisplayName(targetUserId),
+  ]);
+
+  const created = await db.transaction(async (tx) => {
+    await tx
+      .delete(tripMembers)
+      .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, targetUserId)));
+    return createNotifications(tx, {
+      recipientUserIds: allMembers.map((member) => member.userId),
+      type: "trip_member_removed",
+      actorUserId: requesterId,
+      tripId,
+      payload: { tripName: trip.name, actorDisplayName, targetDisplayName },
+    });
+  });
+
+  for (const notification of created) {
+    publishNotification(notification.recipientUserId, notification);
+  }
 }
 
 export async function leaveTrip(tripId: string, requesterId: string): Promise<void> {
@@ -205,7 +274,30 @@ export async function leaveTrip(tripId: string, requesterId: string): Promise<vo
     throw new InvalidTripError("The trip owner cannot leave — delete the trip instead");
   }
 
-  await db
-    .delete(tripMembers)
-    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, requesterId)));
+  const allMembers = await db
+    .select({ userId: tripMembers.userId })
+    .from(tripMembers)
+    .where(eq(tripMembers.tripId, tripId));
+  const recipients = notificationRecipients(
+    allMembers.map((member) => member.userId),
+    requesterId,
+  );
+  const actorDisplayName = await getDisplayName(requesterId);
+
+  const created = await db.transaction(async (tx) => {
+    await tx
+      .delete(tripMembers)
+      .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, requesterId)));
+    return createNotifications(tx, {
+      recipientUserIds: recipients,
+      type: "trip_member_left",
+      actorUserId: requesterId,
+      tripId,
+      payload: { tripName: trip.name, actorDisplayName },
+    });
+  });
+
+  for (const notification of created) {
+    publishNotification(notification.recipientUserId, notification);
+  }
 }

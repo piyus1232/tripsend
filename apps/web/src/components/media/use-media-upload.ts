@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { completeMediaUpload, requestPresignedUploads } from "@/lib/api/media";
+import { completeMediaUpload, notifyMediaUploaded, requestPresignedUploads } from "@/lib/api/media";
 import {
   formatMaxSize,
   isSupportedMimeType,
@@ -128,6 +128,7 @@ export function useMediaUpload(tripId: string, onUploaded?: () => void) {
     }
 
     const uploadByClientId = new Map(uploads.map((upload) => [upload.clientFileId, upload]));
+    const completedMediaIds: string[] = [];
 
     await runWithConcurrency(accepted.length, CONCURRENCY_LIMIT, async (index) => {
       const { file, clientFileId } = accepted[index]!;
@@ -146,12 +147,17 @@ export function useMediaUpload(tripId: string, onUploaded?: () => void) {
         );
         await completeMediaUpload(tripId, upload.uploadId);
         updateItem(clientFileId, { status: "complete", progress: 100 });
+        completedMediaIds.push(upload.uploadId);
         onUploaded?.();
       } catch (err) {
         const message = err instanceof Error ? err.message : "Upload failed";
         updateItem(clientFileId, { status: "failed", error: message });
       }
     });
+
+    if (completedMediaIds.length > 0) {
+      notifyMediaUploaded(tripId, completedMediaIds).catch(() => undefined);
+    }
 
     return { rejected };
   }

@@ -5,6 +5,7 @@ import {
   deleteTripMediaBulk,
   favoriteMedia,
   listTripMedia,
+  notifyMediaUploaded,
   unfavoriteMedia,
 } from "@/services/media.service";
 import type { AuthenticatedUser, RequestedUploadFile } from "@/types";
@@ -70,6 +71,23 @@ export async function deleteTripMediaHandler({
 
   await deleteTripMedia(params.tripId, params.mediaId, user.id);
   return ok({ deleted: true });
+}
+
+export async function notifyMediaUploadedHandler({
+  user,
+  params,
+  body,
+}: {
+  user: AuthenticatedUser | null;
+  params: { tripId: string };
+  body: { mediaIds: string[] };
+}) {
+  if (!user) {
+    return fail("Unauthorized", "UNAUTHORIZED");
+  }
+
+  await notifyMediaUploaded(params.tripId, user.id, body.mediaIds);
+  return ok({ notified: true });
 }
 
 export async function deleteTripMediaBulkHandler({
