@@ -5,6 +5,7 @@ import {
   deleteTripMediaBulkHandler,
   deleteTripMediaHandler,
   favoriteMediaHandler,
+  getMediaDownloadUrlHandler,
   listTripMediaHandler,
   notifyMediaUploadedHandler,
   unfavoriteMediaHandler,
@@ -39,6 +40,12 @@ export const mediaRoutes = new Elysia({ prefix: "/trips" })
   .get("/:tripId/media", listTripMediaHandler, {
     params: t.Object({
       tripId: t.String({ format: "uuid" }),
+    }),
+  })
+  .get("/:tripId/media/:mediaId/download-url", getMediaDownloadUrlHandler, {
+    params: t.Object({
+      tripId: t.String({ format: "uuid" }),
+      mediaId: t.String({ format: "uuid" }),
     }),
   })
   .post("/:tripId/media/notify-upload", notifyMediaUploadedHandler, {

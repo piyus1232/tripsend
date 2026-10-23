@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, Heart } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Heart } from "lucide-react";
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -13,12 +13,14 @@ export function MediaLightbox({
   onIndexChange,
   onClose,
   onToggleFavorite,
+  onDownload,
 }: {
   media: TripMedia[];
   index: number | null;
   onIndexChange: (index: number) => void;
   onClose: () => void;
   onToggleFavorite: (id: string) => void;
+  onDownload: (id: string) => void;
 }) {
   const open = index !== null;
 
@@ -79,16 +81,28 @@ export function MediaLightbox({
           </Button>
         )}
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={item.isFavorited ? "Remove from favorites" : "Add to favorites"}
-          onClick={() => onToggleFavorite(item.id)}
-          className="absolute top-4 left-4 text-white hover:bg-white/10 hover:text-white"
-        >
-          <Heart className={cn("size-5", item.isFavorited && "fill-rose-500 text-rose-500")} />
-        </Button>
+        <div className="absolute top-4 left-4 flex gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={item.isFavorited ? "Remove from favorites" : "Add to favorites"}
+            onClick={() => onToggleFavorite(item.id)}
+            className="text-white hover:bg-white/10 hover:text-white"
+          >
+            <Heart className={cn("size-5", item.isFavorited && "fill-rose-500 text-rose-500")} />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={`Download ${item.originalFilename}`}
+            onClick={() => onDownload(item.id)}
+            className="text-white hover:bg-white/10 hover:text-white"
+          >
+            <Download className="size-5" />
+          </Button>
+        </div>
 
         <div className="flex max-h-[90vh] max-w-[90vw] items-center justify-center">
           {isVideo ? (

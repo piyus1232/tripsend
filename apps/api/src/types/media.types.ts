@@ -23,7 +23,7 @@ export type SupportedMimeType = (typeof SUPPORTED_MIME_TYPES)[number];
 
 export const MAX_IMAGE_SIZE_BYTES = 25 * 1024 * 1024;
 export const MAX_VIDEO_SIZE_BYTES = 200 * 1024 * 1024;
-export const MAX_BATCH_SIZE = 20;
+export const MAX_BATCH_SIZE = 50;
 export const PRESIGNED_URL_EXPIRY_SECONDS = 300;
 export const PRESIGNED_VIEW_URL_EXPIRY_SECONDS = 3600;
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Heart, Play, Trash2 } from "lucide-react";
+import { Check, Download, Heart, Play, Trash2 } from "lucide-react";
 import { useVideoDuration } from "@/components/media/use-video-duration";
 import type { TripMedia } from "@/lib/api/media";
 import { formatDuration } from "@/lib/format";
@@ -12,6 +12,7 @@ export function MediaTile({
   onDelete,
   canFavorite = false,
   onToggleFavorite,
+  onDownload,
   selectionMode = false,
   selected = false,
   onToggleSelect,
@@ -23,6 +24,7 @@ export function MediaTile({
   onDelete?: (id: string) => void;
   canFavorite?: boolean;
   onToggleFavorite?: (id: string) => void;
+  onDownload?: (id: string) => void;
   selectionMode?: boolean;
   selected?: boolean;
   onToggleSelect?: (id: string) => void;
@@ -119,18 +121,35 @@ export function MediaTile({
         )
       )}
 
-      {!selectionMode && canDelete && (
-        <button
-          type="button"
-          aria-label={`Delete ${item.originalFilename}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete?.(item.id);
-          }}
-          className="absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-md bg-background/80 text-foreground opacity-0 backdrop-blur-sm transition-opacity group-hover/tile:opacity-100 hover:bg-destructive/90 hover:text-destructive-foreground"
-        >
-          <Trash2 className="size-3.5" />
-        </button>
+      {!selectionMode && (onDownload || canDelete) && (
+        <div className="absolute top-1.5 right-1.5 flex gap-1">
+          {onDownload && (
+            <button
+              type="button"
+              aria-label={`Download ${item.originalFilename}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDownload(item.id);
+              }}
+              className="flex size-7 items-center justify-center rounded-md bg-background/80 text-foreground opacity-0 backdrop-blur-sm transition-opacity group-hover/tile:opacity-100 hover:bg-background"
+            >
+              <Download className="size-3.5" />
+            </button>
+          )}
+          {canDelete && (
+            <button
+              type="button"
+              aria-label={`Delete ${item.originalFilename}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete?.(item.id);
+              }}
+              className="flex size-7 items-center justify-center rounded-md bg-background/80 text-foreground opacity-0 backdrop-blur-sm transition-opacity group-hover/tile:opacity-100 hover:bg-destructive/90 hover:text-destructive-foreground"
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

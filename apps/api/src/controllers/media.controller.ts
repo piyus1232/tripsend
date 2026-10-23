@@ -4,6 +4,7 @@ import {
   deleteTripMedia,
   deleteTripMediaBulk,
   favoriteMedia,
+  getMediaDownloadUrl,
   listTripMedia,
   notifyMediaUploaded,
   unfavoriteMedia,
@@ -56,6 +57,21 @@ export async function listTripMediaHandler({
 
   const media = await listTripMedia(params.tripId, user.id);
   return ok({ media });
+}
+
+export async function getMediaDownloadUrlHandler({
+  user,
+  params,
+}: {
+  user: AuthenticatedUser | null;
+  params: { tripId: string; mediaId: string };
+}) {
+  if (!user) {
+    return fail("Unauthorized", "UNAUTHORIZED");
+  }
+
+  const result = await getMediaDownloadUrl(params.tripId, params.mediaId, user.id);
+  return ok(result);
 }
 
 export async function deleteTripMediaHandler({

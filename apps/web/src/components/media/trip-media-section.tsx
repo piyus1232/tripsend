@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ExportTripButton } from "@/components/media/export-trip-button";
 import { MediaLightbox } from "@/components/media/media-lightbox";
 import { RecentlyUploadedRow } from "@/components/media/recently-uploaded-row";
 import { TripMediaGallery } from "@/components/media/trip-media-gallery";
@@ -14,7 +15,8 @@ import { TripMediaStats } from "@/components/media/trip-media-stats";
 import { useMediaUpload } from "@/components/media/use-media-upload";
 import { useTripMedia } from "@/components/media/use-trip-media";
 import { ApiError } from "@/lib/api/client";
-import type { TripMedia } from "@/lib/api/media";
+import { getMediaDownloadUrl, type TripMedia } from "@/lib/api/media";
+import { triggerBrowserDownload } from "@/lib/download";
 
 export function TripMediaSection({
   tripId,
@@ -86,6 +88,16 @@ export function TripMediaSection({
     }
   }
 
+  async function handleDownload(mediaId: string) {
+    try {
+      const { url } = await getMediaDownloadUrl(tripId, mediaId);
+      triggerBrowserDownload(url);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't download that file";
+      toast.error(message);
+    }
+  }
+
   function handleOpen(mediaId: string) {
     if (state.status !== "ready") return;
     const index = state.media.findIndex((item) => item.id === mediaId);
@@ -104,10 +116,13 @@ export function TripMediaSection({
           className="hidden"
           onChange={handleFilesSelected}
         />
-        <Button type="button" onClick={() => inputRef.current?.click()}>
-          <ImagePlus />
-          Upload media
-        </Button>
+        <div className="flex items-center gap-2">
+          {state.status === "ready" && state.media.length > 0 && <ExportTripButton tripId={tripId} />}
+          <Button type="button" onClick={() => inputRef.current?.click()}>
+            <ImagePlus />
+            Upload media
+          </Button>
+        </div>
       </div>
 
       {inProgress.length > 0 && (
@@ -161,6 +176,7 @@ export function TripMediaSection({
             isTripOwner={isTripOwner}
             onDelete={handleDelete}
             onToggleFavorite={handleToggleFavorite}
+            onDownload={handleDownload}
             onOpen={handleOpen}
           />
           <TripMediaGallery
@@ -171,6 +187,7 @@ export function TripMediaSection({
             onDelete={handleDelete}
             onBulkDelete={handleBulkDelete}
             onToggleFavorite={handleToggleFavorite}
+            onDownload={handleDownload}
             onOpen={handleOpen}
           />
           <MediaLightbox
@@ -179,6 +196,7 @@ export function TripMediaSection({
             onIndexChange={setLightboxIndex}
             onClose={() => setLightboxIndex(null)}
             onToggleFavorite={handleToggleFavorite}
+            onDownload={handleDownload}
           />
         </>
       )}

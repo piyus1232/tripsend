@@ -12,6 +12,7 @@ export function RecentlyUploadedRow({
   isTripOwner,
   onDelete,
   onToggleFavorite,
+  onDownload,
   onOpen,
 }: {
   media: TripMedia[];
@@ -19,6 +20,7 @@ export function RecentlyUploadedRow({
   isTripOwner: boolean;
   onDelete: (id: string) => void;
   onToggleFavorite: (id: string) => void;
+  onDownload: (id: string) => void;
   onOpen: (id: string) => void;
 }) {
   if (media.length === 0) return null;
@@ -49,6 +51,7 @@ export function RecentlyUploadedRow({
             onDelete={onDelete}
             canFavorite
             onToggleFavorite={onToggleFavorite}
+            onDownload={onDownload}
             onOpen={onOpen}
           />
         ))}

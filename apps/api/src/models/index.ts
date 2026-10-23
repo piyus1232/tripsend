@@ -5,7 +5,11 @@ export * from "./trip-invite.model";
 export * from "./trip-media.model";
 export * from "./trip-media-favorite.model";
 export * from "./notification.model";
+export * from "./media-export-job.model";
+export * from "./media-export-job-item.model";
 
+import { mediaExportJobItems } from "./media-export-job-item.model";
+import { mediaExportJobs } from "./media-export-job.model";
 import { notifications } from "./notification.model";
 import { tripInvites } from "./trip-invite.model";
 import { tripMediaFavorites } from "./trip-media-favorite.model";
@@ -22,4 +26,6 @@ export const schema = {
   tripMedia,
   tripMediaFavorites,
   notifications,
+  mediaExportJobs,
+  mediaExportJobItems,
 };

@@ -227,6 +227,36 @@ export async function completeMediaUpload(
   return updated;
 }
 
+export async function getMediaDownloadUrl(
+  tripId: string,
+  mediaId: string,
+  requesterId: string,
+): Promise<{ url: string; expiresAt: string; filename: string }> {
+  await requireMembership(tripId, requesterId);
+
+  const [media] = await db.select().from(tripMedia).where(eq(tripMedia.id, mediaId)).limit(1);
+  if (!media || media.tripId !== tripId || media.status !== "uploaded") {
+    throw new NotFoundError("Media not found");
+  }
+
+  const safeFilename = media.originalFilename.replace(/["\r\n]/g, "_");
+  const url = await getSignedUrl(
+    r2,
+    new GetObjectCommand({
+      Bucket: R2_BUCKET,
+      Key: media.objectKey,
+      ResponseContentDisposition: `attachment; filename="${safeFilename}"`,
+    }),
+    { expiresIn: PRESIGNED_VIEW_URL_EXPIRY_SECONDS },
+  );
+
+  return {
+    url,
+    expiresAt: new Date(Date.now() + PRESIGNED_VIEW_URL_EXPIRY_SECONDS * 1000).toISOString(),
+    filename: media.originalFilename,
+  };
+}
+
 export async function listTripMedia(
   tripId: string,
   requesterId: string,

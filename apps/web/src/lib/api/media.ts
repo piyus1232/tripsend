@@ -51,6 +51,13 @@ export function listTripMedia(tripId: string): Promise<{ media: TripMedia[] }> {
   return apiFetch<{ media: TripMedia[] }>(`/trips/${tripId}/media`);
 }
 
+export function getMediaDownloadUrl(
+  tripId: string,
+  mediaId: string,
+): Promise<{ url: string; expiresAt: string; filename: string }> {
+  return apiFetch(`/trips/${tripId}/media/${mediaId}/download-url`);
+}
+
 export function deleteTripMedia(tripId: string, mediaId: string): Promise<{ deleted: boolean }> {
   return apiFetch<{ deleted: boolean }>(`/trips/${tripId}/media/${mediaId}`, {
     method: "DELETE",

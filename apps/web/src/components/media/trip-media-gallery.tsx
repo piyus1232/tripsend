@@ -31,6 +31,7 @@ export function TripMediaGallery({
   onDelete,
   onBulkDelete,
   onToggleFavorite,
+  onDownload,
   onOpen,
   id,
 }: {
@@ -40,6 +41,7 @@ export function TripMediaGallery({
   onDelete: (id: string) => void;
   onBulkDelete: (ids: string[]) => void;
   onToggleFavorite: (id: string) => void;
+  onDownload: (id: string) => void;
   onOpen: (id: string) => void;
   id?: string;
 }) {
@@ -143,6 +145,7 @@ export function TripMediaGallery({
                     onDelete={onDelete}
                     canFavorite
                     onToggleFavorite={onToggleFavorite}
+                    onDownload={onDownload}
                     selectionMode={selectionMode}
                     selected={selected.has(item.id)}
                     onToggleSelect={toggleSelect}

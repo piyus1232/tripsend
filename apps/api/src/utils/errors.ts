@@ -63,3 +63,15 @@ export class UploadVerificationError extends AppError {
     super(message, 422, "MEDIA_UPLOAD_UNVERIFIED");
   }
 }
+
+export class ExportLimitError extends AppError {
+  constructor(message = "Export request exceeds the allowed limits") {
+    super(message, 400, "EXPORT_LIMIT_EXCEEDED");
+  }
+}
+
+export class ExportNotReadyError extends AppError {
+  constructor(message = "Export is not ready yet") {
+    super(message, 409, "EXPORT_NOT_READY");
+  }
+}

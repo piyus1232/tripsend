@@ -17,15 +17,19 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1152.0",
+    "@aws-sdk/lib-storage": "^3.1153.0",
     "@aws-sdk/s3-request-presigner": "^3.1152.0",
     "@elysiajs/cors": "^1.4.2",
     "@sinclair/typebox": "^0.34.52",
+    "archiver": "^7",
     "drizzle-orm": "^0.45.4",
     "elysia": "^1.4.30",
     "jose": "^6.2.12",
+    "pg-boss": "^12.38.0",
     "postgres": "^3.4.9"
   },
   "devDependencies": {
+    "@types/archiver": "^6",
     "bun-types": "^1.4.3",
     "drizzle-kit": "^0.31.11",
     "typescript": "^5"
