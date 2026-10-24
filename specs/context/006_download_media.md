@@ -31,6 +31,7 @@ Follow production-grade practices for authorization, streaming, database consist
 - Return consistent, client-safe errors for missing media, missing objects, and unauthorized access.
 Suggested endpoint, adjusted to existing routing conventions:
 GET /trips/:tripId/media/:mediaId/download-url
+
 2. Download All Media as ZIP
 - Require authentication and verify current access to the trip.
 - Create a persistent export job and snapshot eligible media records from the database.

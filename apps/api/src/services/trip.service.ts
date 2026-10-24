@@ -1,6 +1,7 @@
 import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/client";
-import { tripMembers, trips, users } from "@/models";
+import { expenseGroupMembers, tripMembers, trips, users } from "@/models";
+import { ensureDefaultGroup } from "@/services/expense-group.service";
 import { deleteAllMediaObjectsForTrip } from "@/services/media.service";
 import { createNotifications, notificationRecipients } from "@/services/notification.service";
 import { publishNotification } from "@/services/realtime.service";
@@ -51,6 +52,12 @@ export async function createTrip(
     if (!membership) {
       throw new Error("Failed to create creator membership");
     }
+
+    const defaultGroup = await ensureDefaultGroup(tx, trip.id, creatorUserId);
+    await tx
+      .insert(expenseGroupMembers)
+      .values({ expenseGroupId: defaultGroup.id, tripId: trip.id, userId: creatorUserId })
+      .onConflictDoNothing();
 
     return { trip, membership };
   });
@@ -238,6 +245,8 @@ export async function removeMember(
   ]);
 
   const created = await db.transaction(async (tx) => {
+    // expense_group_members' composite FK to (tripId, userId) cascades on this
+    // delete — no explicit expense-group cleanup needed here.
     await tx
       .delete(tripMembers)
       .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, targetUserId)));
@@ -285,6 +294,8 @@ export async function leaveTrip(tripId: string, requesterId: string): Promise<vo
   const actorDisplayName = await getDisplayName(requesterId);
 
   const created = await db.transaction(async (tx) => {
+    // expense_group_members' composite FK to (tripId, userId) cascades on this
+    // delete — no explicit expense-group cleanup needed here.
     await tx
       .delete(tripMembers)
       .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, requesterId)));

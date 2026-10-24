@@ -75,3 +75,9 @@ export class ExportNotReadyError extends AppError {
     super(message, 409, "EXPORT_NOT_READY");
   }
 }
+
+export class InvalidExpenseGroupError extends AppError {
+  constructor(message = "Invalid expense group request") {
+    super(message, 400, "EXPENSE_GROUP_INVALID");
+  }
+}

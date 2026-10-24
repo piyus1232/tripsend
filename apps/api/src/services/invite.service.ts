@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
-import { tripInvites, tripMembers, trips, users } from "@/models";
+import { expenseGroupMembers, tripInvites, tripMembers, trips, users } from "@/models";
+import { ensureDefaultGroup } from "@/services/expense-group.service";
 import { createNotifications } from "@/services/notification.service";
 import { publishNotification } from "@/services/realtime.service";
 import type { GenerateInviteResult, JoinViaInviteResult, NotificationRow } from "@/types";
@@ -123,6 +124,11 @@ export async function joinViaInvite(
       .from(tripMembers)
       .where(eq(tripMembers.tripId, invite.tripId));
 
+    const [trip] = await tx.select().from(trips).where(eq(trips.id, invite.tripId)).limit(1);
+    if (!trip) {
+      throw new NotFoundError("Trip not found");
+    }
+
     const [membership] = await tx
       .insert(tripMembers)
       .values({
@@ -137,12 +143,17 @@ export async function joinViaInvite(
       throw new Error("Failed to create membership");
     }
 
+    const defaultGroup = await ensureDefaultGroup(tx, invite.tripId, trip.createdByUserId);
+    await tx
+      .insert(expenseGroupMembers)
+      .values({ expenseGroupId: defaultGroup.id, tripId: invite.tripId, userId })
+      .onConflictDoNothing();
+
     await tx
       .update(tripInvites)
       .set({ usesCount: invite.usesCount + 1 })
       .where(eq(tripInvites.id, invite.id));
 
-    const [trip] = await tx.select().from(trips).where(eq(trips.id, invite.tripId)).limit(1);
     const [actor] = await tx
       .select({ name: users.name, email: users.email })
       .from(users)
