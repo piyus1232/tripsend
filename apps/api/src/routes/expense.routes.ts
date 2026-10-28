@@ -1,0 +1,36 @@
+import { Elysia, t } from "elysia";
+import {
+  createExpenseHandler,
+  getExpenseHandler,
+  listExpensesHandler,
+} from "@/controllers/expense.controller";
+import { requireAuth } from "@/middleware/auth.middleware";
+import { EXPENSE_CATEGORIES, MAX_EXPENSE_AMOUNT_MINOR_UNITS, MAX_EXPENSE_DESCRIPTION_LENGTH } from "@/types";
+
+export const expenseRoutes = new Elysia()
+  .use(requireAuth)
+  .post("/expense-groups/:groupId/expenses", createExpenseHandler, {
+    params: t.Object({
+      groupId: t.String({ format: "uuid" }),
+    }),
+    body: t.Object({
+      description: t.String({ minLength: 1, maxLength: MAX_EXPENSE_DESCRIPTION_LENGTH }),
+      amount: t.Integer({ minimum: 1, maximum: MAX_EXPENSE_AMOUNT_MINOR_UNITS }),
+      currency: t.String({ minLength: 3, maxLength: 3 }),
+      category: t.Union(EXPENSE_CATEGORIES.map((category) => t.Literal(category))),
+      paidByUserId: t.String({ format: "uuid" }),
+    }),
+  })
+  .get("/expense-groups/:groupId/expenses", listExpensesHandler, {
+    params: t.Object({
+      groupId: t.String({ format: "uuid" }),
+    }),
+    query: t.Object({
+      cursor: t.Optional(t.String()),
+    }),
+  })
+  .get("/expenses/:expenseId", getExpenseHandler, {
+    params: t.Object({
+      expenseId: t.String({ format: "uuid" }),
+    }),
+  });

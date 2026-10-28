@@ -58,3 +58,54 @@ Expenses, categories, splitting, balances, settlements — Module 1 is the autho
 
 - Pin down `assertCanManageGroup`'s rule with real tests once group edit/delete exists.
 - `listExpenseGroups`'s query-boundedness (2 queries regardless of group count) was verified by code inspection, not an instrumented test — the existing test setup has no query counter to assert against directly.
+
+---
+
+# Main Group Expense Management (Module 2)
+
+Implements Module 2 of `specs/context/007_expense_splitwise.md`: create/list/get for expenses, scoped only to a trip's default (main) expense group. Private-group expenses, splitting, balances, settlements, editing/deletion, and frontend all explicitly out of scope, same as the spec says.
+
+## Three decisions confirmed with the user before building, since each one is costly to change later
+
+Money and a `pgEnum` are both the kind of thing where getting it wrong isn't a quick fix — a published enum needs a migration to extend, and amount semantics touch every expense ever stored. All three questions were asked up front; the user picked the recommended option in each case:
+
+1. **Amount unit**: minor units (e.g. paise/cents), not whole-currency integers. `amount: 10000` means ₹100.00, stored and validated as an exact integer — no floating point anywhere in the money path.
+2. **Category enum**: `food | accommodation | transport | activities | shopping | other` — a fixed `pgEnum`, matching this codebase's existing convention of using enums for every categorical column (`tripStatus`, `notificationType`, `mediaExportJobStatus`, ...) rather than free text.
+3. **Currency**: validated against a real ISO 4217 allowlist now, not a single hardcoded currency — schema and validation are multi-currency-ready immediately even though no conversion logic exists (that's explicitly out of scope). The allowlist excludes precious-metal codes, IMF special drawing rights, non-circulating indexed units, and the "no currency"/testing codes (`XAU`, `XDR`, `USN`, `XXX`, ...) — things no real trip expense would ever be denominated in.
+
+## Schema
+
+`expenses`: `id`, `expenseGroupId` (fk→expense_groups, cascade), `description` (text, trimmed, ≤200 chars), `amount` (integer, minor units), `currency` (text, ISO 4217), `category` (new `expense_category` pgEnum), `paidByUserId` (fk→users), `createdByUserId` (fk→users), `createdAt`/`updatedAt`. `CHECK` constraints for `amount > 0` and `currency ~ '^[A-Z]{3}$'` — both expressed natively via Drizzle's `check()` builder this time (Module 1's `expense_groups.name` CHECK had to be hand-added to the migration SQL on the mistaken belief Drizzle couldn't express CHECK at all; it can). Index `(expenseGroupId, createdAt desc, id desc)` for the pagination query.
+
+**`paidByUserId`/`createdByUserId` are `ON DELETE RESTRICT`, not cascade or set-null** — deliberately, per the spec's own instruction that a user's departure must not silently erase financial history. Postgres will refuse to delete a user row that's still referenced by any expense as payer or creator; deletion has to be handled explicitly (reassignment, anonymization, or removing the expense first) rather than happening automatically as a side effect. This is distinct from leaving a *trip* (which only touches `trip_members`/`expense_group_members`, never touches `expenses` or `users` at all — expense history survives a member leaving automatically, with no special-case code needed).
+
+This constraint immediately did its job for real: it blocked the scoped test-cleanup script (`scripts/clean-test-data.ts`) from deleting `@example.com` test users who had expense rows. Fixed the script itself — scoped, explicit `DELETE FROM expenses WHERE paidByUserId IN (...) OR createdByUserId IN (...)` for exactly the test-user ID set, before deleting the users — rather than weakening the constraint. That's the constraint behaving correctly under real load, not a bug.
+
+Migration `drizzle/0007_white_arclight.sql`, generated cleanly with no hand-editing needed (first migration in this feature where the schema was fully expressible as Drizzle builders alone).
+
+## Service layer (`expense.service.ts`)
+
+- `assertCanAccessMainGroup` — calls Module 1's `assertCanAccessGroup` (trip membership + group visibility), then rejects with a clear 400 if the resolved group isn't `isDefault`. Not a 404 — the requester already proved they can see this group, so there's no information to leak; it's "this operation isn't supported on private groups yet," said plainly.
+- `createExpense` — validates description (trim-then-check, same double-validation pattern as `renameTrip`'s name handling, since route-level `minLength` doesn't survive trimming), amount (integer, bounded, positive), currency (real ISO 4217 allowlist), category (enum membership), and that `paidByUserId` is a *current* trip member — all before a single insert. `createdByUserId` always comes from the authenticated requester; never read from the body even when present (route schema parses it, service ignores it, confirmed by a test that sends it and asserts zero effect).
+- `listExpenses` / `getExpense` — cursor pagination copied from `notification.service.ts`'s established pattern (base64 `{createdAt, id}` cursor, fixed 20-per-page, `nextCursor` in response) rather than inventing a new shape. Both join payer and creator display info via `drizzle-orm/pg-core`'s `alias()` (the same `users` table joined twice under different aliases) in one query — no N+1. `getExpense` takes no group/trip ID from the caller at all; it resolves the expense's own group from the database first, then authorizes against *that* — the only source of truth, never a client-supplied association.
+
+## Endpoints
+
+- `POST /expense-groups/:groupId/expenses` — `category` is validated at the route layer via `t.Union` of the six literal values (cheap, exact 422 before the service even runs); `currency` only gets a 3-letter shape check at the route (the full 160-entry allowlist lives in the service, not duplicated into a giant route-level union).
+- `GET /expense-groups/:groupId/expenses` — `?cursor=` query param, 20 per page.
+- `GET /expenses/:expenseId` — detail only, no listing context.
+
+## Tests
+
+24 new tests (`tests/services/expense.service.test.ts`, `tests/routes/expense.routes.test.ts`) — all passed on the first run, no implementation bugs this time (the raw-subquery and default-group-sync lessons from Module 1 were already baked into how this module was written). Covers: creation success, creator-vs-payer distinction, every validation rule (blank description, zero/negative/excessive amount, unsupported currency, invalid category, non-member payer), trust-boundary (client-supplied `createdByUserId` has no effect), private-group rejection (service returns 400, nothing persisted), cross-trip tampering (404, not 400 — a non-member gets the same "can't even tell if this exists" treatment as Module 1's group access), pagination (25 expenses → 20 + 5 across two pages, stable newest-first order, no duplicates or skips across the boundary), and non-member isolation for both list and detail.
+
+Full suite: 127 tests, 125 passing at the final run. Two R2-network-dependent tests in `media.service.test.ts`/`export.service.test.ts` (unrelated files, untouched by this module) intermittently timed out — verified directly that this is real external R2 latency right now (a trivial `HeadBucketCommand` took 5.3s against a normal sub-500ms baseline), not a regression; confirmed by re-running them in isolation with the same result.
+
+## What's NOT done (explicitly out of scope for this module)
+
+Private-group expenses, splitting, categories-as-analytics, balances, settlements, expense editing/deletion, frontend, receipt uploads, notifications, currency conversion.
+
+## Follow-ups for later modules
+
+- Splitting/balances will need to decide how `amount` (minor units) divides among N participants without losing or fabricating money on rounding — worth deciding the remainder-allocation rule explicitly before that module starts.
+- The `SUPPORTED_CURRENCIES` allowlist in `types/expense.types.ts` is hand-maintained static data (no external package) — fine at this scale, but if currency logic grows (conversion, symbols, decimal-place-per-currency for ones like JPY/KWD), worth revisiting then.

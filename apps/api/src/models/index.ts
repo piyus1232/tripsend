@@ -9,9 +9,11 @@ export * from "./media-export-job.model";
 export * from "./media-export-job-item.model";
 export * from "./expense-group.model";
 export * from "./expense-group-member.model";
+export * from "./expense.model";
 
 import { expenseGroupMembers } from "./expense-group-member.model";
 import { expenseGroups } from "./expense-group.model";
+import { expenses } from "./expense.model";
 import { mediaExportJobItems } from "./media-export-job-item.model";
 import { mediaExportJobs } from "./media-export-job.model";
 import { notifications } from "./notification.model";
@@ -34,4 +36,5 @@ export const schema = {
   mediaExportJobItems,
   expenseGroups,
   expenseGroupMembers,
+  expenses,
 };

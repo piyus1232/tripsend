@@ -81,3 +81,9 @@ export class InvalidExpenseGroupError extends AppError {
     super(message, 400, "EXPENSE_GROUP_INVALID");
   }
 }
+
+export class InvalidExpenseError extends AppError {
+  constructor(message = "Invalid expense request") {
+    super(message, 400, "EXPENSE_INVALID");
+  }
+}
