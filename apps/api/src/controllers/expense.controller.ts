@@ -1,4 +1,4 @@
-import { createExpense, getExpense, listExpenses } from "@/services/expense.service";
+import { createExpense, deleteExpense, getExpense, listExpenses, updateExpense } from "@/services/expense.service";
 import type { AuthenticatedUser } from "@/types";
 import { fail, ok } from "@/utils/response";
 
@@ -15,6 +15,7 @@ export async function createExpenseHandler({
     currency: string;
     category: string;
     paidByUserId: string;
+    expenseDate?: string;
   };
 }) {
   if (!user) {
@@ -55,4 +56,43 @@ export async function getExpenseHandler({
 
   const expense = await getExpense(params.expenseId, user.id);
   return ok(expense);
+}
+
+export async function updateExpenseHandler({
+  user,
+  params,
+  body,
+}: {
+  user: AuthenticatedUser | null;
+  params: { expenseId: string };
+  body: {
+    description: string;
+    amount: number;
+    currency: string;
+    category: string;
+    paidByUserId: string;
+    expenseDate?: string;
+  };
+}) {
+  if (!user) {
+    return fail("Unauthorized", "UNAUTHORIZED");
+  }
+
+  const expense = await updateExpense(params.expenseId, user.id, body);
+  return ok(expense);
+}
+
+export async function deleteExpenseHandler({
+  user,
+  params,
+}: {
+  user: AuthenticatedUser | null;
+  params: { expenseId: string };
+}) {
+  if (!user) {
+    return fail("Unauthorized", "UNAUTHORIZED");
+  }
+
+  await deleteExpense(params.expenseId, user.id);
+  return ok({ deleted: true });
 }

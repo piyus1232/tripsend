@@ -109,3 +109,84 @@ Private-group expenses, splitting, categories-as-analytics, balances, settlement
 
 - Splitting/balances will need to decide how `amount` (minor units) divides among N participants without losing or fabricating money on rounding — worth deciding the remainder-allocation rule explicitly before that module starts.
 - The `SUPPORTED_CURRENCIES` allowlist in `types/expense.types.ts` is hand-maintained static data (no external package) — fine at this scale, but if currency logic grows (conversion, symbols, decimal-place-per-currency for ones like JPY/KWD), worth revisiting then.
+
+## Addendum: `expenseDate` field (added ahead of the frontend UI build)
+
+The frontend UI brief's mockup included a "date" field the schema didn't have (only `createdAt`, which records when the row was entered, not when the expense happened). Given the choice of dropping the field vs. adding a backend column, the user chose to add the column.
+
+- `expenses.expenseDate` — plain `date` column (`drizzle-orm/pg-core`'s `date()`, string mode, `YYYY-MM-DD`), `NOT NULL DEFAULT CURRENT_DATE`. Migration `drizzle/0008_lush_ronan.sql`, a single clean `ALTER TABLE`, no hand-editing.
+- `createExpense` accepts an optional `expenseDate` (ISO `YYYY-MM-DD` string), validated for real-calendar-date correctness (rejects `2026-02-30`, rejects non-`YYYY-MM-DD` shapes), defaulting to the column's `CURRENT_DATE` default when omitted. Route layer does a cheap regex shape check (`^\d{4}-\d{2}-\d{2}$`) before the service's full validation — same two-layer pattern as `currency`.
+- 5 new tests (3 service, 2 route): default-to-today, explicit date accepted and returned, malformed/invalid date rejected at both layers. Full suite: 132/132 passing.
+
+## Module 3: Expense Editing & Deletion
+
+Three decisions confirmed with the user before building (via `AskUserQuestion`):
+
+1. **Authorization: creator only.** Not the trip owner, not any member — only the person who originally logged the expense can edit or delete it. A trip member who isn't the creator gets a 403 (`ForbiddenError`); a non-member of the trip gets a 404, matching the identical-404 info-leak policy already established in Modules 1/2.
+2. **Delete is soft delete**, not a hard row removal — consistent with the reasoning already applied to `paidByUserId`/`createdByUserId`'s `ON DELETE RESTRICT`: financial history shouldn't disappear without a trace. A nullable `deletedAt` timestamp was added; a non-null value means deleted.
+3. **Edit is full-replace, all fields** — the same shape as create (description, amount, currency, category, payer, date), not a partial-field PATCH. Omitting `expenseDate` on an edit leaves the existing value unchanged (Drizzle's `.set()` skips `undefined` keys) rather than resetting it to today.
+
+### Schema
+
+`expenses.deletedAt` — nullable `timestamp with time zone`, no default. Migration `drizzle/0009_true_crystal.sql`, a single clean `ALTER TABLE`. No new index added (the existing `(expenseGroupId, createdAt desc, id desc)` index still covers the common query shape; revisit only if this table grows large enough for it to matter).
+
+### Service layer (`expense.service.ts`)
+
+- Extracted `validateExpenseFields` out of `createExpense` so `updateExpense` runs the exact same validation (description/amount/currency/category/date) rather than duplicating or drifting from it. `assertPayerIsTripMember` was similarly extracted.
+- `loadModifiableExpense(expenseId, requesterId)` — shared by both `updateExpense` and `deleteExpense`. Loads the expense (excluding soft-deleted rows), reuses `assertCanAccessMainGroup` for the identical-404 trip-membership/group check, then checks `expense.createdByUserId === requesterId` and throws `ForbiddenError` (403) if not.
+- `updateExpense` — full replace of description/amount/currency/category/payer/date; `updatedAt` is bumped explicitly (Drizzle doesn't auto-touch it on `.update()`, only `defaultNow()` on insert).
+- `deleteExpense` — sets `deletedAt = now()`. Deleting an already-deleted expense 404s (it's excluded from the lookup query, so it reads as "doesn't exist" — same as any other not-found case, not a special "already deleted" error).
+- `listExpenses`/`getExpense` — both now filter `isNull(expenses.deletedAt)`, so a soft-deleted expense disappears from every read path automatically; no call site elsewhere needed to remember to exclude it.
+
+### Endpoints
+
+- `PATCH /expenses/:expenseId` — same body schema as `POST /expense-groups/:groupId/expenses` (extracted into a shared `expenseBody` TypeBox schema in the routes file to avoid duplicating the validation rules).
+- `DELETE /expenses/:expenseId` — returns `{ deleted: true }`, matching `deleteTrip`'s existing response convention.
+
+### Tests
+
+18 new tests (10 service, 8 route). Covers: creator can edit/delete successfully; non-creator trip member gets 403 on both; non-member gets 404 on both; validation re-runs on update (bad amount/currency/non-member payer); editing or deleting an already-deleted expense 404s; deleted expense is confirmed absent from both `listExpenses` and a direct DB read (`deletedAt` is non-null, row still physically present). Full suite: 148/148 passing.
+
+### What's NOT done
+
+Soft-deleted expenses aren't surfaced anywhere (no "recently deleted" / undo view) — `deletedAt` exists purely to preserve history in the database, not to be queryable from the API yet. No bulk delete. No audit log of *who* deleted something beyond the row's own history.
+
+## Module 4: Main Group Expense Splitting
+
+Two decisions confirmed with the user before building (via `AskUserQuestion`):
+
+1. **Remainder allocation**: when an amount doesn't divide evenly, the extra minor units go to the participants first in ascending-userId order — deterministic, independent of input order or who paid.
+2. **Split UI depth**: full per-person breakdown shown inline on every expense row (not a collapsed one-line summary).
+
+### The one real architectural finding — no composite FK into `expense_group_members`
+
+Section 3.1 explicitly asked to inspect the schema before deciding whether a composite FK is practical for enforcing "participant belongs to the Main group." I checked, and it isn't — for the same reason Module 1 had to drop a different composite FK. `expense_group_members` rows are CASCADE-deleted when a trip member leaves (that's what makes access revocation automatic). A composite FK from `expense_splits` into that table would CASCADE-delete historical split rows the moment a participant leaves the trip — directly violating section 5.5/8.3's requirement that removing a member must never rewrite historical splits. So `expense_splits.userId` is a plain FK to `users.id` with `ON DELETE RESTRICT` (same reasoning as `paidByUserId`/`createdByUserId` — financial history can't be silently erased), and "participant is a current Main group member" is checked once in the service at creation time, never as an ongoing constraint. This matches the spec's own suggested column list for `expense_splits` (which already omits any group/trip column), so it's a confirmed interpretation, not a deviation.
+
+### Schema
+
+`expense_splits`: `id`, `expenseId` (fk→expenses, cascade), `userId` (fk→users, **restrict**), `shareAmount` (integer, minor units), `createdAt`/`updatedAt`. `UNIQUE (expenseId, userId)`; `CHECK (shareAmount >= 0)` — non-negative, not strictly positive, since an amount smaller than the participant count legitimately gives some participants a 0 share. Index on `userId` alone (the unique constraint's composite index already covers `expenseId`-only lookups via leftmost-prefix, so no separate index was added for that). Migration `drizzle/0010_fine_dexter_bennett.sql`, fully expressible via Drizzle builders, no hand-editing, no backfill — existing (Module 2/3) expenses simply have zero split rows, since fabricating historical participants/shares for them isn't possible without real historical membership data, and the spec explicitly forbids guessing it.
+
+### Split calculation (`expense-split.service.ts`)
+
+- `calculateEqualSplits(amount, participantUserIds)` — pure function: `base = floor(amount / n)`, `remainder = amount - base * n`; participants sorted ascending by userId, the first `remainder` of them get `base + 1`, the rest get `base`. Every share is a non-negative integer; shares always sum exactly to `amount`. Throws if given zero participants (defense-in-depth — unreachable in practice since the creator is always a Main group member, but the create transaction still rolls back cleanly if it ever happened, verified by a test that forcibly empties `expense_group_members` first).
+- `createSplitsForExpense` / `recalculateSplitsForExpense` / `getSplitsForExpense(s)` — `recalculateSplitsForExpense` reads the expense's *existing* participant rows (never current group membership) and does two bulk `UPDATE`s (one per distinct share value — `base` vs `base+1`), not one `UPDATE` per participant, so it stays bounded regardless of how many people are splitting. `getSplitsForExpenseIds` batches a whole page's splits (plus joined user info) in one query, avoiding N+1 on `listExpenses`.
+- `listCurrentGroupMemberIds` (added to `expense-group.service.ts`) — same defensive inner-join-to-current-`trip_members` pattern as the existing member-listing query, parameterized by `DbExecutor` so it can run inside a transaction.
+
+### Transactions & concurrency
+
+`createExpense`/`updateExpense` previously ran no explicit transaction at all (verified by reading the code before changing it) — both now wrap their writes in `db.transaction()`, the same plain pattern already used elsewhere in the codebase (`trip.service.ts`). No stronger isolation level or explicit row locking was added: the member list is only *read*, never read-then-written-back, and the actual writes land in different tables (`expenses`, `expense_splits`) than the one being read (`expense_group_members`) — there's no lost-update hazard to guard against. Default READ COMMITTED is sufficient and documented here rather than assumed silently.
+
+### Create / Edit / Delete behavior
+
+- **Create**: inside the transaction, after inserting the expense, read current Main group members and insert one split row per member (including the payer), then re-read the splits to attach to the response.
+- **Edit**: description/category/date/payer changes never touch shares. Only an amount change triggers `recalculateSplitsForExpense`, applied to the *same stored participants* — a member who joined after the expense was created is never added to its split snapshot, even if they join before the edit. Changing the payer updates `paidByUserId` metadata only; it does not have to match a split participant (per spec 5.3, this is deliberate — payer identity and the split snapshot are independent).
+- **Delete**: unchanged from Module 3 (soft delete the expense row); split rows are left in place, consistent with the existing retention policy.
+- **Response shape**: `splits: [{userId, name, email, shareAmount}]` attached to the expense object on create, update, list, and get — same participant-object shape already used for `paidBy`/`createdBy`. Legacy (pre-Module-4) expenses simply read back with `splits: []`, which the frontend treats as "no split data available" rather than "split zero ways" (an empty array can't otherwise occur, since every Module-4-created expense always has at least one split row).
+
+### Tests
+
+27 new tests (8 calculation unit tests, 11 service/integration, 3 route-level contract, 2 DB-constraint, plus the `addMainGroupMember`/`addMainGroupMemberViaInvite` test helpers that insert into *both* `trip_members` and `expense_group_members` — mirroring the real join flow, since `listCurrentGroupMemberIds` reads the latter, not the former). Covers: even splits and remainders (1/2/3/many participants, `100/3`, `40000/3`, amount-smaller-than-participant-count, order-independence), one-member-gets-full-share, rollback when forced to zero eligible participants, a later joiner included in new expenses but absent from earlier snapshots, amount-edit recalculation over the original participant set, non-amount edits leaving shares untouched, payer-change leaving the participant snapshot untouched, soft-delete leaving split rows in place, batched (no-N+1) split attachment on `listExpenses`, legacy-expense empty-splits handling, and direct DB-level rejection of a duplicate `(expenseId, userId)` row and a negative `shareAmount`. Full suite: 171/171 passing.
+
+### What's NOT done
+
+Private-group splitting, subset-participant selection, custom amount/percentage splits, balances, debt simplification, settlements/repayments, recurring expenses — all explicitly out of scope per the spec.

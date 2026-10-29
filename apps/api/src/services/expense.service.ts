@@ -1,9 +1,15 @@
 import { alias } from "drizzle-orm/pg-core";
-import { and, desc, eq, lt, or } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db/client";
 import { expenses, tripMembers, users } from "@/models";
-import { assertCanAccessGroup } from "@/services/expense-group.service";
-import type { ExpenseCategory, ExpenseParticipant, ExpenseRow } from "@/types";
+import { assertCanAccessGroup, listCurrentGroupMemberIds } from "@/services/expense-group.service";
+import {
+  createSplitsForExpense,
+  getSplitsForExpense,
+  getSplitsForExpenseIds,
+  recalculateSplitsForExpense,
+} from "@/services/expense-split.service";
+import type { ExpenseCategory, ExpenseParticipant, ExpenseRow, ExpenseSplitShare } from "@/types";
 import {
   EXPENSE_CATEGORIES,
   EXPENSE_PAGE_SIZE,
@@ -11,7 +17,7 @@ import {
   MAX_EXPENSE_DESCRIPTION_LENGTH,
   SUPPORTED_CURRENCIES,
 } from "@/types";
-import { InvalidExpenseError, NotFoundError } from "@/utils/errors";
+import { ForbiddenError, InvalidExpenseError, NotFoundError } from "@/utils/errors";
 
 const CATEGORY_SET = new Set<string>(EXPENSE_CATEGORIES);
 const CURRENCY_SET = new Set(SUPPORTED_CURRENCIES);
@@ -35,21 +41,39 @@ async function assertCanAccessMainGroup(groupId: string, requesterId: string) {
   return group;
 }
 
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoDate(raw: string): boolean {
+  if (!ISO_DATE_PATTERN.test(raw)) return false;
+  const [year, month, day] = raw.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year as number, (month as number) - 1, day as number));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === (month as number) - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
 export interface CreateExpenseInput {
   description: string;
   amount: number;
   currency: string;
   category: string;
   paidByUserId: string;
+  expenseDate?: string;
 }
 
-export async function createExpense(
-  groupId: string,
-  requesterId: string,
-  input: CreateExpenseInput,
-): Promise<ExpenseRow> {
-  const group = await assertCanAccessMainGroup(groupId, requesterId);
+interface ValidatedExpenseFields {
+  description: string;
+  amount: number;
+  currency: string;
+  category: ExpenseCategory;
+  expenseDate?: string;
+}
 
+// Shared by createExpense and updateExpense — both accept the same field shape
+// and must enforce identical rules (full-replace semantics on edit, not partial).
+function validateExpenseFields(input: CreateExpenseInput): ValidatedExpenseFields {
   const description = normalizeDescription(input.description);
   if (!description) {
     throw new InvalidExpenseError("Description cannot be empty");
@@ -72,38 +96,159 @@ export async function createExpense(
     throw new InvalidExpenseError("Invalid category");
   }
 
+  if (input.expenseDate !== undefined && !isValidIsoDate(input.expenseDate)) {
+    throw new InvalidExpenseError("Invalid expense date");
+  }
+
+  return {
+    description,
+    amount: input.amount,
+    currency,
+    category: input.category as ExpenseCategory,
+    expenseDate: input.expenseDate,
+  };
+}
+
+async function assertPayerIsTripMember(tripId: string, paidByUserId: string): Promise<void> {
   const [payerMembership] = await db
     .select({ userId: tripMembers.userId })
     .from(tripMembers)
-    .where(and(eq(tripMembers.tripId, group.tripId), eq(tripMembers.userId, input.paidByUserId)))
+    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, paidByUserId)))
     .limit(1);
   if (!payerMembership) {
     throw new InvalidExpenseError("The payer must be a current member of this trip");
   }
+}
 
+export interface ExpenseWithSplits extends ExpenseRow {
+  splits: ExpenseSplitShare[];
+}
+
+export async function createExpense(
+  groupId: string,
+  requesterId: string,
+  input: CreateExpenseInput,
+): Promise<ExpenseWithSplits> {
+  const group = await assertCanAccessMainGroup(groupId, requesterId);
+  const fields = validateExpenseFields(input);
+  await assertPayerIsTripMember(group.tripId, input.paidByUserId);
+
+  return db.transaction(async (tx) => {
+    const [expense] = await tx
+      .insert(expenses)
+      .values({
+        expenseGroupId: groupId,
+        description: fields.description,
+        amount: fields.amount,
+        currency: fields.currency,
+        category: fields.category,
+        paidByUserId: input.paidByUserId,
+        createdByUserId: requesterId,
+        ...(fields.expenseDate !== undefined ? { expenseDate: fields.expenseDate } : {}),
+      })
+      .returning();
+
+    if (!expense) {
+      throw new Error("Failed to create expense");
+    }
+
+    // Equal split among every current Main group member, including the payer —
+    // read inside the same transaction as the insert above so the snapshot is
+    // consistent with whatever this transaction just committed to.
+    const memberIds = await listCurrentGroupMemberIds(tx, groupId);
+    await createSplitsForExpense(tx, expense.id, expense.amount, memberIds);
+    const splits = await getSplitsForExpense(tx, expense.id);
+
+    return { ...expense, splits };
+  });
+}
+
+// Loads a non-deleted expense and checks both access (trip membership + main
+// group, via assertCanAccessMainGroup — same identical-404 info-leak protection
+// as getExpense) and modify authorization (creator only). Shared by update/delete.
+async function loadModifiableExpense(
+  expenseId: string,
+  requesterId: string,
+): Promise<{ expense: ExpenseRow; tripId: string }> {
   const [expense] = await db
-    .insert(expenses)
-    .values({
-      expenseGroupId: groupId,
-      description,
-      amount: input.amount,
-      currency,
-      category: input.category as ExpenseCategory,
-      paidByUserId: input.paidByUserId,
-      createdByUserId: requesterId,
-    })
-    .returning();
+    .select()
+    .from(expenses)
+    .where(and(eq(expenses.id, expenseId), isNull(expenses.deletedAt)))
+    .limit(1);
 
   if (!expense) {
-    throw new Error("Failed to create expense");
+    throw new NotFoundError("Expense not found");
   }
 
-  return expense;
+  let tripId: string;
+  try {
+    const group = await assertCanAccessMainGroup(expense.expenseGroupId, requesterId);
+    tripId = group.tripId;
+  } catch (err) {
+    if (err instanceof NotFoundError) {
+      throw new NotFoundError("Expense not found");
+    }
+    throw err;
+  }
+
+  if (expense.createdByUserId !== requesterId) {
+    throw new ForbiddenError("Only the person who logged this expense can modify it");
+  }
+
+  return { expense, tripId };
+}
+
+export async function updateExpense(
+  expenseId: string,
+  requesterId: string,
+  input: CreateExpenseInput,
+): Promise<ExpenseWithSplits> {
+  const { expense: existing, tripId } = await loadModifiableExpense(expenseId, requesterId);
+  const fields = validateExpenseFields(input);
+  await assertPayerIsTripMember(tripId, input.paidByUserId);
+
+  return db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(expenses)
+      .set({
+        description: fields.description,
+        amount: fields.amount,
+        currency: fields.currency,
+        category: fields.category,
+        paidByUserId: input.paidByUserId,
+        expenseDate: fields.expenseDate ?? undefined,
+        updatedAt: new Date(),
+      })
+      .where(eq(expenses.id, expenseId))
+      .returning();
+
+    if (!updated) {
+      throw new Error("Failed to update expense");
+    }
+
+    // Changing description/category/date/payer must never touch shares —
+    // only an actual amount change recalculates them, and only for the
+    // expense's existing stored participants (never re-derived from current
+    // membership; see recalculateSplitsForExpense).
+    if (updated.amount !== existing.amount) {
+      await recalculateSplitsForExpense(tx, expenseId, updated.amount);
+    }
+    const splits = await getSplitsForExpense(tx, expenseId);
+
+    return { ...updated, splits };
+  });
+}
+
+export async function deleteExpense(expenseId: string, requesterId: string): Promise<void> {
+  await loadModifiableExpense(expenseId, requesterId);
+
+  await db.update(expenses).set({ deletedAt: new Date() }).where(eq(expenses.id, expenseId));
 }
 
 export interface ExpenseWithParticipants extends ExpenseRow {
   paidBy: ExpenseParticipant;
   createdBy: ExpenseParticipant;
+  splits: ExpenseSplitShare[];
 }
 
 interface Cursor {
@@ -145,7 +290,7 @@ export async function listExpenses(
   await assertCanAccessMainGroup(groupId, requesterId);
 
   const cursor = rawCursor ? decodeCursor(rawCursor) : null;
-  const scope = eq(expenses.expenseGroupId, groupId);
+  const scope = and(eq(expenses.expenseGroupId, groupId), isNull(expenses.deletedAt));
   const pageCondition = cursor
     ? or(
         lt(expenses.createdAt, cursor.createdAt),
@@ -166,8 +311,17 @@ export async function listExpenses(
   const page = hasMore ? rows.slice(0, EXPENSE_PAGE_SIZE) : rows;
   const last = page.at(-1)?.expense;
 
+  // One batched query for the whole page's splits, regardless of page size or
+  // participant counts — not a per-expense fetch.
+  const splitsByExpenseId = await getSplitsForExpenseIds(db, page.map((row) => row.expense.id));
+
   return {
-    items: page.map((row) => ({ ...row.expense, paidBy: row.paidBy, createdBy: row.createdBy })),
+    items: page.map((row) => ({
+      ...row.expense,
+      paidBy: row.paidBy,
+      createdBy: row.createdBy,
+      splits: splitsByExpenseId.get(row.expense.id) ?? [],
+    })),
     nextCursor: hasMore && last ? encodeCursor(last) : null,
   };
 }
@@ -181,7 +335,7 @@ export async function getExpense(
     .from(expenses)
     .innerJoin(paidByUser, eq(paidByUser.id, expenses.paidByUserId))
     .innerJoin(createdByUser, eq(createdByUser.id, expenses.createdByUserId))
-    .where(eq(expenses.id, expenseId))
+    .where(and(eq(expenses.id, expenseId), isNull(expenses.deletedAt)))
     .limit(1);
 
   if (!row) {
@@ -200,5 +354,6 @@ export async function getExpense(
     throw err;
   }
 
-  return { ...row.expense, paidBy: row.paidBy, createdBy: row.createdBy };
+  const splits = await getSplitsForExpense(db, row.expense.id);
+  return { ...row.expense, paidBy: row.paidBy, createdBy: row.createdBy, splits };
 }

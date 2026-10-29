@@ -1,6 +1,6 @@
 import type { ExpenseCategory } from "@/models";
 
-export type { ExpenseCategory, ExpenseRow, NewExpenseRow } from "@/models";
+export type { ExpenseCategory, ExpenseRow, ExpenseSplitRow, NewExpenseRow, NewExpenseSplitRow } from "@/models";
 
 export const EXPENSE_CATEGORIES: readonly ExpenseCategory[] = [
   "food",
@@ -53,4 +53,8 @@ export interface ExpenseParticipant {
   userId: string;
   name: string | null;
   email: string;
+}
+
+export interface ExpenseSplitShare extends ExpenseParticipant {
+  shareAmount: number;
 }

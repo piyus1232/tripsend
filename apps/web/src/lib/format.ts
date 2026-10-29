@@ -31,6 +31,22 @@ export function formatRelativeTime(iso: string): string {
   return formatDate(iso);
 }
 
+// Amounts are stored as integer minor units (e.g. paise, cents) uniformly across
+// currencies — mirrors the backend's current simplification, so this always divides
+// by 100 rather than deferring to each currency's own decimal convention.
+export function formatMoney(amountMinor: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amountMinor / 100);
+  } catch {
+    return `${(amountMinor / 100).toFixed(2)} ${currency}`;
+  }
+}
+
 export function formatDuration(seconds: number): string {
   const total = Math.round(seconds);
   const minutes = Math.floor(total / 60);

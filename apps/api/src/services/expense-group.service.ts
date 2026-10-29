@@ -234,6 +234,29 @@ export async function listExpenseGroups(
   }));
 }
 
+// Current Main group member ids, for split calculation — same defensive
+// inner-join-to-current-trip_members filter as getExpenseGroup's member list,
+// parameterized by executor so it can run inside a transaction (Module 4's
+// create/update-expense writes need this read to be part of the same tx).
+export async function listCurrentGroupMemberIds(
+  executor: DbExecutor,
+  groupId: string,
+): Promise<string[]> {
+  const rows = await executor
+    .select({ userId: expenseGroupMembers.userId })
+    .from(expenseGroupMembers)
+    .innerJoin(
+      tripMembers,
+      and(
+        eq(tripMembers.tripId, expenseGroupMembers.tripId),
+        eq(tripMembers.userId, expenseGroupMembers.userId),
+      ),
+    )
+    .where(eq(expenseGroupMembers.expenseGroupId, groupId));
+
+  return rows.map((row) => row.userId);
+}
+
 export async function getExpenseGroup(
   groupId: string,
   requesterId: string,
