@@ -1,4 +1,11 @@
-import { createExpense, deleteExpense, getExpense, listExpenses, updateExpense } from "@/services/expense.service";
+import {
+  createExpense,
+  deleteExpense,
+  getExpense,
+  getExpenseHistory,
+  listExpenses,
+  updateExpense,
+} from "@/services/expense.service";
 import type { AuthenticatedUser } from "@/types";
 import { fail, ok } from "@/utils/response";
 
@@ -95,4 +102,19 @@ export async function deleteExpenseHandler({
 
   await deleteExpense(params.expenseId, user.id);
   return ok({ deleted: true });
+}
+
+export async function getExpenseHistoryHandler({
+  user,
+  params,
+}: {
+  user: AuthenticatedUser | null;
+  params: { expenseId: string };
+}) {
+  if (!user) {
+    return fail("Unauthorized", "UNAUTHORIZED");
+  }
+
+  const history = await getExpenseHistory(params.expenseId, user.id);
+  return ok({ history });
 }

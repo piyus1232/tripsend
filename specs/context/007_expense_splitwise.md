@@ -697,56 +697,95 @@ In scope: database schema + migration, split calculation, service/API integratio
 Out of scope (do NOT implement): private-group expenses, selecting a subset of participants, custom amount/percentage/share splits, balances, debt simplification, settlements/repayments, recurring expenses, and unrelated features.
 
 Stack: Bun, Elysia, Drizzle ORM, PostgreSQL. Follow the existing frontend stack and conventions.
+
 ## 2. Phase 1 — Inspect the Existing Architecture
 
 Before writing code, review and summarize:
+
 - Modules 1–3 schema, services, API contracts, authorization helpers, and soft-delete behavior.
+
 - Existing expense amount storage, currency precision, IDs, timestamps, indexes, and migration conventions.
+
 - Existing expense create/edit/delete service transactions and creator-only authorization.
+
 - Existing Add/Edit Expense dialog, expense rows, API client, state/cache updates, and UI component conventions.
+
 - Test runner, database fixtures, real HTTP route tests, migration workflow, and existing test commands.
+
 - How current Main group membership is queried and how trip membership changes are handled.
+
 Reuse existing utilities and conventions. Do not duplicate authorization logic or refactor unrelated code.
 
 Before implementation, provide a brief summary of what will be reused, what will change, and any migration/API compatibility risks.
+
 ## 3. Database Design
 
 ### 3.1 expense_splits
 
 Create a table to persist one share per participant per expense.
-Column	Type	Notes
-id	UUID/serial	Primary key; follow project convention
-expenseId	FK → expenses.id	NOT NULL
-userId	FK → users.id	NOT NULL
-shareAmount	integer	NOT NULL; minor currency units, e.g. paise for INR
-createdAt, updatedAt	timestamp	Follow existing conventions
 
+Column  Type  Notes
+
+id  UUID/serial Primary key; follow project convention
+
+expenseId FK → expenses.id  NOT NULL
+
+userId  FK → users.id NOT NULL
+
+shareAmount integer NOT NULL; minor currency units, e.g. paise for INR
+
+createdAt, updatedAt  timestamp Follow existing conventions
 
 Constraints & indexes:
+
 - UNIQUE (expenseId, userId) — one share per user per expense.
+
 - Foreign keys to expenses and users, following existing data-retention conventions.
+
 - Add indexes for fetching shares by expense and by user where useful; do not duplicate indexes already covered by constraints.
+
 - Add a non-negative check for shareAmount where compatible with existing rules.
+
 - Keep amount, paidByUserId, and expenseGroupId in expenses as the source of truth. Do not duplicate them in split rows.
+
 - Validate in the service that each participant belongs to the same Main group as the expense. Inspect the current schema before deciding whether additional composite foreign keys are practical.
+
 ### 3.2 Migration & Existing Expenses
+
 - Generate and review the migration using the repository's Drizzle workflow. Keep TypeScript schema and SQL in sync.
+
 - The migration must be safe for a database containing existing Modules 1–3 data.
+
 - Decide and document how existing expenses without split rows will be handled. Do not fabricate historical participants or shares if reliable historical membership data is unavailable.
+
 - Do not use drizzle-kit push as a substitute for the production migration workflow.
+
 ## 4. Split Rules & Monetary Correctness
+
 - This module applies only to the default/Main group (isDefault = true).
+
 - On expense creation, split the full amount equally among all current Main group members, including the payer.
+
 - Persist participants and shares as a snapshot. Later membership changes must not silently alter historical splits.
+
 - Store money in integer minor units and never use floating-point arithmetic for monetary calculations.
+
 - Divide the amount using integer arithmetic. Distribute any remainder deterministically, such as by stable user-ID order.
+
 - Every share must be a non-negative integer, and all shares must sum exactly to the expense amount.
+
 - Preserve existing validation rules for zero, negative, minimum, and maximum expense amounts.
+
 - When an expense amount is edited, recalculate shares for the same stored participants in the same transaction.
+
 - Editing description, category, or date must not change shares.
+
 - Changing paidByUserId updates payer metadata but must not silently change the stored participant snapshot.
+
 - Soft deletion must follow Module 3 behavior. Deleted expenses must not appear in normal expense/split reads; retain split rows consistently with existing data-retention conventions.
+
 - If no eligible Main group members exist, fail safely without partial writes.
+
 ## 5. Service & API Behavior
 
 Route handlers must stay thin: validate/parse → call service → map result. Business and authorization logic belongs in the service layer.
@@ -754,137 +793,611 @@ Route handlers must stay thin: validate/parse → call service → map result. B
 Inspect existing routes and extend their behavior rather than creating duplicate endpoints without a clear need.
 
 ### 5.1 Create Expense
+
 - In the existing expense-creation flow, resolve current Main group members on the server.
+
 - Insert the expense and one equal share per current member in a single database transaction.
+
 - Do not accept client-supplied split amounts or participant lists.
+
 - Return split details in the response if consistent with the documented API contract.
+
 ### 5.2 Get/List Expenses
+
 - Include persisted split information needed by the UI.
+
 - Use bounded queries and avoid N+1 lookups.
+
 - Do not expose private-group data or change existing authorization behavior.
+
 - Keep response shapes consistent across create, list, and get endpoints.
+
 ### 5.3 Edit Expense
+
 - Preserve Module 3 creator-only edit authorization.
+
 - When the amount changes, update all stored participant shares atomically.
+
 - If any split write fails, roll back the expense update and all split changes.
+
 - Editing other fields must leave shares unchanged.
+
 ### 5.4 Delete Expense
+
 - Preserve Module 3 soft-delete behavior and authorization.
+
 - Deleted expenses must be excluded from normal expense and split responses.
+
 - Do not physically delete historical data unless that is already the established convention.
+
 ### 5.5 Membership Snapshot & Concurrency
+
 - Use a transaction and a deliberate isolation/locking strategy so concurrent membership changes cannot create partial or duplicate split snapshots.
+
 - Document the chosen semantics for an expense created while a member joins or leaves.
+
 - Never recalculate historical splits merely because group membership changes.
+
 ## 6. Frontend Requirements
+
 - Extend the existing Add/Edit Expense dialog; do not create a duplicate form.
+
 - Clearly show “Split equally among all Main group members.”
+
 - Display a live per-member share preview using the same deterministic rounding rule as the backend.
+
 - On edit, display persisted historical participants and shares rather than deriving them from current membership.
+
 - Show a compact split summary in the expense row/details where it fits the existing design.
+
 - Handle loading, validation errors, API errors, success states, and duplicate-submit prevention.
+
 - Refresh totals and expense lists after create/edit/delete using authoritative server results or the existing tested cache strategy.
+
 - Keep the UI responsive and accessible, following existing component conventions.
+
 - Frontend visibility is not authorization; the backend remains authoritative.
+
 ## 7. Validation & Error Handling
 
 Use the project's existing validation and error-handling conventions.
 
 Handle at least:
+
 - Invalid expense/group IDs and unauthenticated requests.
+
 - Non-members, cross-trip access, and attempts to use private-group IDs with Main-group endpoints.
+
 - Invalid amounts and unsupported monetary precision under existing rules.
+
 - Missing or inconsistent Main group membership.
+
 - Duplicate split rows, invalid foreign keys, and inconsistent share totals.
+
 - Client attempts to submit or override shareAmount, participant IDs, group IDs, or trusted payer/creator fields.
+
 - Split-write failures during create/edit and transaction rollback.
+
 - Attempts to access or edit soft-deleted expenses according to Module 3 behavior.
+
 Preserve the existing information-leak policy. Never expose SQL errors, constraint names, stack traces, or internal details to clients. Failed operations must leave expense and split data consistent.
+
 ## 8. Tests
 
 Follow the existing test setup and use layered coverage: calculation unit tests, service/database integration tests, real HTTP route tests, migration/constraint tests where supported, frontend behavior tests, and regression tests. Do not rely only on mocked unit tests for database or authorization guarantees.
 
 ### 8.1 Split Calculation
+
 - Test 1, 2, 3, and many participants.
+
 - Test even splits and remainders, including 100 paise / 3, 40000 paise / 3, and amounts smaller than the participant count where allowed.
+
 - Assert every share is an integer and non-negative, and sum(shares) === expenseAmount.
+
 - Assert remainder allocation is deterministic regardless of input-array order.
+
 - Test smallest valid and largest allowed amounts.
+
 - Test invalid amounts and invalid participant counts.
+
 - If a property-based testing library already exists, generate many amount/count combinations and assert the invariants. Do not add a dependency solely for this.
+
 ### 8.2 Create & Database Integration
+
 - Creating an expense stores exactly one split for each current Main group member, including the payer.
+
 - Assert persisted expenseId, userId, and shareAmount values.
+
 - A one-member group receives the full share.
+
 - Missing/inconsistent Main group membership fails safely with no orphan expense or split rows.
+
 - Force a split-insert failure and assert the expense and split writes both roll back.
+
 - Verify duplicate submissions cannot create duplicate participant rows for an expense.
+
 ### 8.3 Historical Membership & Concurrency
+
 - A member who joins later is included in new expenses but not earlier expense snapshots.
+
 - Removing a member does not rewrite historical split rows; current access still follows existing authorization rules.
+
 - Concurrent membership changes and expense creation follow documented transaction semantics and never create partial or duplicate snapshots.
+
 - Concurrent edits cannot leave split totals inconsistent with the final persisted amount.
+
 ### 8.4 Edit, Delete & Read Regression
+
 - Editing description/category/date leaves amount and shares unchanged.
+
 - Editing amount recalculates shares for the same stored participants.
+
 - Test amount changes that alter remainder allocation.
+
 - Changing payer updates payer metadata without silently changing participants.
+
 - Invalid edits leave the expense and all shares unchanged.
+
 - A forced split-write failure rolls back both expense and share changes.
+
 - Soft-deleted expenses do not appear in normal list/get responses or split payloads.
+
 - Repeated delete and edit/get after deletion follow Module 3 semantics and never resurrect the expense.
+
 - Totals and counts exclude soft-deleted expenses and remain correct after mutations.
+
 ### 8.5 Authorization & Information-Leak Tests
+
 - Non-members and cross-trip users cannot create/read/edit/delete expense or split data.
+
 - Main-group-only routes reject private-group IDs.
+
 - Inaccessible and nonexistent resources follow the existing 403/404 policy and response shape.
+
 - Client-supplied participant IDs, shares, group IDs, or payer IDs cannot forge relationships.
+
 - Authorization failures produce no database mutations.
+
 ### 8.6 Real HTTP API Contract Tests
+
 - Exercise real requests through app.handle() or the repository's equivalent integration harness.
+
 - Assert status codes, response shapes, serialized amounts, split ordering, and error shapes.
+
 - Cover create/list/get/edit/delete responses and consistency of split data.
+
 - Test malformed IDs, wrong types, invalid amounts, unsupported precision, oversized values, and invalid fields.
+
 - Verify existing Module 2/3 clients and request payloads remain compatible wherever compatibility is promised.
+
 ### 8.7 Migration & Database Constraints
+
 - Apply the migration to a database containing existing Modules 1–3 data without loss or corruption.
+
 - Test the documented handling of old expenses without split rows.
+
 - Verify foreign keys, uniqueness constraints, indexes, and applicable checks.
+
 - Directly attempt duplicate (expenseId, userId) rows and invalid foreign keys and assert database rejection.
+
 - Follow repository conventions for migration rollback without affecting unrelated data.
+
 ### 8.8 Frontend & Accessibility
+
 - Preview shares match backend rounding for representative amounts and member counts.
+
 - Test loading, validation errors, API failures, and successful create/edit/delete flows.
+
 - Edit mode uses persisted historical shares.
+
 - Prevent double submission while saving.
+
 - Verify totals and lists update correctly after mutations.
+
 - Test labels, keyboard operation, dialog focus handling, and error announcements where supported by the existing test stack.
+
 ### 8.9 Regression & Quality Gates
+
 - All Modules 1–3 tests continue to pass.
+
 - Every failure-path test asserts both the returned error and unchanged database state.
+
 - Avoid brittle assertions tied to internal function names or SQL query order unless ordering is part of the API contract.
+
 - Run and report actual results for the full test suite, typecheck, lint, and production build. Do not claim checks passed unless they were run.
+
 ## 9. Performance & Database Requirements
+
 - Use indexes for fetching shares by expense and participant.
+
 - Avoid N+1 queries and unnecessary user fields.
+
 - Use transactions for expense + split writes.
+
 - Choose transaction isolation/locking deliberately for membership snapshots and document the trade-offs.
+
 - Keep reads bounded and follow existing pagination conventions.
+
 - Do not add caching before there is a measured need.
+
 - Do not claim guaranteed O(1) database performance.
+
 ## 10. Scope Restrictions
 
 Implement only Main group equal splitting and the necessary persistence, service/API integration, frontend preview, validation, authorization, migration, and tests.
 
 Do NOT implement private-group expense workflows, subset selection, custom split modes, balances, debt simplification, settlements, repayments, recurring expenses, or unrelated features.
+
 ## 11. Deliverables & Definition of Done
+
 1. Drizzle schema changes and reviewed migration.
+
 2. Persisted expense_splits records and deterministic equal-split calculation.
+
 3. Service/API integration for create/read/edit/delete using existing route conventions.
+
 4. Updated Add/Edit Expense UI with equal-split preview and persisted split summary.
+
 5. High-quality calculation, integration, security, migration, frontend, and regression tests.
+
 6. A short implementation summary listing changed files, migration steps, API changes, actual test results, design decisions, deviations, and follow-ups.
+
 Done means: every split sums exactly to the expense amount, related writes are atomic, historical shares remain stable when membership changes, authorization remains server-side, Modules 1–3 stay compatible, and all checks are run and reported.
+
 ## 12. Implementation Notes
 
 After completing Module 4, save implementation notes under the project's features/ folder, following the existing documentation conventions.
+
+# Module 5 — Net Balances & Debt Simplification
+
+## 1. Goal & Scope
+
+Implement Splitwise-style net balance calculation and suggested payments for TripSend's existing Main group expense system.
+
+Module 4 persists each expense's participant shares. Module 5 uses recorded expenses and persisted shares to calculate each member's net position and generate a simplified set of suggested payments that settles the group's net balances.
+
+In scope: balance calculation, debt-simplification algorithm, read API(s), dashboard UI, authorization, validation, performance considerations, and comprehensive tests.
+
+Out of scope (do NOT implement): recording repayments, partial settlement transactions, settlement history, private-group expense workflows, advanced split modes, recurring expenses, currency conversion, and unrelated features.
+
+Stack: Bun, Elysia, Drizzle ORM, PostgreSQL. Follow existing frontend and project conventions.
+
+## 2. Phase 1 — Inspect the Existing Architecture
+
+Before writing code, review and summarize:
+
+- Modules 1–4 schema, expense APIs, persisted split records, soft deletion, and authorization helpers.
+
+- Main group membership and trip-member lifecycle behavior.
+
+- Existing expense totals, currency representation, minor-unit arithmetic, and response conventions.
+
+- Existing route/controller/service layering, transaction patterns, migrations, and test fixtures.
+
+- Existing expense dashboard and API client.
+
+Reuse existing conventions and authorization utilities. Do not duplicate access-control logic or refactor unrelated code.
+
+Before implementation, provide a brief summary of what will be reused, what will change, and any migration/API compatibility risks.
+
+## 3. Balance Calculation
+
+For each eligible member and each currency, calculate:
+
+netBalance = totalPaid − totalShare
+
+Where:
+
+- totalPaid is the sum of amounts actually paid by that member for active, non-deleted expenses in the group.
+
+- totalShare is the sum of that member's persisted shares for those same expenses.
+
+- Positive net balance means the member should receive money.
+
+- Negative net balance means the member owes money.
+
+- Zero means the member is settled within the current expense records.
+
+Requirements:
+
+- Use persisted Module 4 shares; never infer historical shares from current group membership.
+
+- Exclude soft-deleted expenses and their shares from calculations.
+
+- Use integer minor units throughout; never use floating-point arithmetic for money.
+
+- Balance calculations must be deterministic and consistent with expense data.
+
+- Balances must sum to zero for each currency, subject to valid data invariants. Detect and safely surface inconsistent data rather than silently hiding discrepancies.
+
+- Do not combine different currencies into one balance. Calculate and present each currency separately unless a documented currency-conversion feature already exists; currency conversion is out of scope.
+
+- Use bounded, efficient database queries and avoid N+1 query patterns.
+
+## 4. Historical Members & Access
+
+- Financial history must remain consistent when trip membership changes.
+
+- Do not rewrite or discard historical split rows when a member leaves.
+
+- Preserve the existing authorization rule: a former trip member does not regain access merely because historical expenses or splits reference them.
+
+- Define which members appear in the balance view based on existing product access rules. Current authorized trip members should be able to see relevant Main group balances; do not expose private data to non-members.
+
+- A former member's historical shares may still affect the group's financial calculation. Do not silently remove those shares or fabricate a repayment. Document how the UI represents a historical participant who no longer has trip access.
+
+- Module 5 only suggests payments; it must not create repayment or settlement records.
+
+## 5. Debt Simplification
+
+Generate suggested transfers that settle all calculated net balances with as few transfers as practical.
+
+Requirements:
+
+- Debtors are members with negative net balances; creditors are members with positive net balances.
+
+- Match debtor amounts to creditor amounts, emitting transfers in integer minor units.
+
+- Every transfer must have a positive amount, a debtor as payer, and a creditor as recipient.
+
+- The total outgoing amount for each debtor must equal the absolute value of their negative net balance.
+
+- The total incoming amount for each creditor must equal their positive net balance.
+
+- Applying all suggested transfers must bring every included member's net balance to zero.
+
+- Use deterministic tie-breaking (for example, stable user-ID order) so the same balances yield the same suggestions.
+
+- Avoid duplicate, self-directed, zero-value, or negative transfers.
+
+- Do not claim a globally minimum transfer count unless the chosen algorithm actually guarantees it. A deterministic greedy debtor-creditor matching algorithm is acceptable for this module; document its trade-offs.
+
+- Handle a group with no expenses, all-zero balances, one debtor/one creditor, multiple debtors/creditors, and uneven remainders.
+
+- Do not persist suggested transfers as actual settlements.
+
+## 6. API & Service Behavior
+
+Inspect current route conventions and choose endpoints that fit the existing API structure. Avoid creating duplicate or unnecessary endpoints.
+
+Implement service logic to:
+
+- Verify the requester can access the requested Main group using existing server-side authorization helpers.
+
+- Calculate balances from active expenses and persisted shares.
+
+- Return member identity fields needed by the UI, net balances, and totals in a documented response shape.
+
+- Generate simplified suggested transfers from those balances.
+
+- Return separate results per currency.
+
+- Exclude soft-deleted expenses and their shares.
+
+- Keep handlers thin; business logic and authorization belong in the service layer.
+
+- Follow the existing safe error policy for inaccessible and nonexistent resources.
+
+- Never trust client-supplied balances, paid totals, shares, or suggested transfers.
+
+- Keep the calculations read-only. Do not create or update expenses, split rows, repayments, or settlement records.
+
+A suggested response shape, adapted to project conventions, should include the currency, each member's total paid, total share, net balance, and a list of suggested transfers with fromUserId, toUserId, and integer amount in minor units. Include display names only where authorized and needed by the UI.
+
+## 7. Frontend Requirements
+
+Build a clear balance section in the existing Main group expense dashboard.
+
+- Show a summary of total recorded spending and each member's net balance.
+
+- Clearly distinguish “gets back”, “owes”, and “settled” states without implying a repayment has occurred.
+
+- Show suggested transfers in plain language, for example: “B pays A ₹200”.
+
+- Keep currency totals separate; never sum INR and another currency into one total.
+
+- Provide loading, empty, error, and inconsistent-data states.
+
+- For a group with no expenses, show a useful empty state rather than fabricated zero-payment suggestions.
+
+- Refresh balances after successful expense create, edit, or delete using the existing cache/state conventions.
+
+- Make the UI responsive and accessible, and reuse the existing design system.
+
+- Label the transfers as suggestions. Do not show a “Mark as paid” or “Settle” action in Module 5; actual repayment tracking belongs to Module 6.
+
+- Frontend visibility is not authorization; backend access checks remain authoritative.
+
+## 8. Validation & Error Handling
+
+Use existing validation and error conventions.
+
+Handle at least:
+
+- Invalid group IDs and unauthenticated requests.
+
+- Non-members, cross-trip access, and attempts to use private-group IDs with Main group endpoints.
+
+- Missing or malformed expense/split data that violates expected invariants.
+
+- Mixed currencies and invalid monetary values.
+
+- Inaccessible or nonexistent resources according to the existing information-leak policy.
+
+- Database/query failures without exposing SQL details or stack traces.
+
+- Inconsistent totals where total paid does not reconcile with persisted shares for the same included expense set.
+
+Do not silently “fix” financial inconsistencies in read requests. Log diagnostic details server-side, return a safe error response, and document the expected recovery workflow.
+
+## 9. Performance & Data Correctness
+
+- Use aggregate queries or a small bounded set of queries; avoid N+1 lookups.
+
+- Filter out soft-deleted expenses consistently in paid totals and participant shares.
+
+- Use persisted Module 4 split records as the share source of truth.
+
+- Use integer minor units and deterministic sorting.
+
+- Ensure the paid and share totals are based on the same active expense set.
+
+- Do not add balance caches or materialized summaries before there is measured need.
+
+- If the expense volume requires pagination for expense details, balance calculation must still use the complete eligible expense set or a correctly maintained aggregate; never calculate a “total balance” from only the currently displayed page.
+
+- Do not claim guaranteed O(1) performance.
+
+## 10. Tests — Production-Quality Coverage
+
+Use layered testing: pure unit tests for balance/debt algorithms, database/service integration tests, real HTTP route tests, frontend behavior tests, and regression tests. Do not rely only on mocks for database, authorization, or aggregation guarantees.
+
+### 10.1 Net Balance Calculation
+
+- No expenses: all eligible members have zero net balance and no suggested transfers.
+
+- One expense paid by one member and shared equally by all participants.
+
+- Multiple expenses with different payers and different amounts.
+
+- Members who paid more than their share, less than their share, and exactly their share.
+
+- Assert netBalance = totalPaid − totalShare for each member.
+
+- Assert net balances sum to zero for each currency when source data is valid.
+
+- Include zero balances, many members, very large valid amounts, and remainder-cent/paise shares.
+
+- Verify results are deterministic regardless of database row order.
+
+- Verify all arithmetic remains integer-based and does not use floating-point calculations.
+
+### 10.2 Debt-Simplification Algorithm
+
+- One debtor and one creditor.
+
+- Multiple debtors and one creditor.
+
+- One debtor and multiple creditors.
+
+- Multiple debtors and multiple creditors with exact matches and uneven amounts.
+
+- Example: balances A +₹400, B −₹200, C −₹200 produce transfers that settle all three balances.
+
+- Test that each debtor's outgoing total exactly equals their debt and each creditor's incoming total exactly equals their credit.
+
+- Applying the suggested transfers to the starting balances results in zero for every included member.
+
+- No zero, negative, self-directed, duplicate, or unnecessary invalid transfers are emitted.
+
+- Deterministic tie-breaking produces the same output for the same balances regardless of input ordering.
+
+- Empty, all-zero, and already-balanced groups return no transfers.
+
+- Verify the algorithm's documented guarantees without asserting globally minimal transfer count unless the implementation guarantees it.
+
+### 10.3 Currency & Monetary Precision
+
+- Multiple currencies are calculated separately and never netted against each other.
+
+- Different minor-unit precision follows the existing currency model; if the project only supports INR at this stage, explicitly test and document that limitation.
+
+- Very large valid totals do not overflow the chosen storage or runtime representation.
+
+- Rounding in Module 4 shares is respected exactly; Module 5 must not recalculate or redistribute shares.
+
+- Invalid or inconsistent currency/amount data fails safely.
+
+### 10.4 Soft Delete & Historical Membership
+
+- Soft-deleted expenses and their shares are excluded from total paid, total share, net balances, and suggested transfers.
+
+- Editing an expense updates the result based on the current persisted amount and shares.
+
+- A newly joined member affects only expenses whose persisted split includes them; historical splits are not recomputed.
+
+- Removing a member does not erase historical financial records or silently clear a balance.
+
+- A former member's records are handled according to the documented visibility policy and cannot be used to bypass current authorization.
+
+- Deleting or editing expenses in concurrent operations does not yield a response combining paid totals from one data state with shares from another; use a consistent query/transaction strategy where needed.
+
+### 10.5 Authorization & Information-Leak Tests
+
+- Authorized current Main group members can retrieve balances and suggestions.
+
+- Non-members and cross-trip users cannot access balances or infer expense data.
+
+- Private-group IDs are rejected by Main group-only endpoints.
+
+- Inaccessible and nonexistent resources follow the existing status/body policy.
+
+- Authorization failures cause no database mutations.
+
+- Client-supplied balances, totals, and suggested transfers are ignored or rejected; server results are authoritative.
+
+### 10.6 Real HTTP API Contract Tests
+
+- Exercise requests through app.handle() or the existing real HTTP integration harness.
+
+- Assert status codes, response shapes, integer amount serialization, stable ordering, and safe error bodies.
+
+- Test malformed IDs, unauthenticated access, unauthorized access, missing groups, and inconsistent source data.
+
+- Verify that the endpoint does not return soft-deleted expenses or private-group information.
+
+- Confirm existing Module 1–4 endpoints and response contracts remain compatible.
+
+### 10.7 Frontend Tests
+
+- Correctly render positive, negative, and zero balances.
+
+- Render suggested transfers with the correct payer, recipient, and amount.
+
+- Handle no-expense, loading, API-error, and inconsistent-data states.
+
+- Keep currencies separate in summaries and suggested transfers.
+
+- Refresh displayed balances after expense create, edit, and delete.
+
+- Verify there is no action that records a settlement or falsely marks a suggestion as paid.
+
+- Test accessible labels, keyboard operation, and responsive layout behavior where supported by the existing test stack.
+
+### 10.8 Regression & Quality Gates
+
+- All Modules 1–4 tests continue to pass.
+
+- Every failure-path test asserts the returned error and verifies no unintended database mutation occurred.
+
+- Use realistic fixtures with multiple expenses, payers, participants, currencies where supported, and membership changes.
+
+- Avoid brittle assertions tied to internal function names or SQL query order unless ordering is part of the API contract.
+
+- Run and report actual results for the full test suite, typecheck, lint, and production build. Do not claim a check passed unless it was run.
+
+## 11. Scope Restrictions
+
+Implement only net balance calculation, simplified payment suggestions, the required read API/service logic, Main group dashboard UI, authorization, and tests.
+
+Do NOT implement repayment recording, partial settlements, settlement history, “mark as paid”, private-group expense workflows, advanced split modes, currency conversion, recurring expenses, or unrelated functionality.
+
+## 12. Deliverables & Definition of Done
+
+1\. Balance calculation service using active expenses and persisted Module 4 split records.
+
+2\. Deterministic debt-simplification function with documented guarantees and limitations.
+
+3\. Authorized read endpoint(s) and documented response shape.
+
+4\. Main group dashboard UI showing member balances and suggested payments.
+
+5\. Production-quality unit, integration, security, API, frontend, and regression tests.
+
+6\. A short implementation summary listing changed files, API changes, design decisions, deviations, actual test results, and follow-ups for Module 6.
+
+Done means: balances reconcile exactly per currency, suggested transfers settle the calculated net balances, soft-deleted expenses are excluded, historical shares are respected, authorization remains server-side, no actual settlement is recorded, Modules 1–4 remain compatible, and all checks are run and reported.
+
+## 13. Implementation Notes
+
+After completing Module 5, save implementation notes under the project's features/ folder, following existing documentation conventions.

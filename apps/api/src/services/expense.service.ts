@@ -2,6 +2,12 @@ import { alias } from "drizzle-orm/pg-core";
 import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db/client";
 import { expenses, tripMembers, users } from "@/models";
+import {
+  type ExpenseAuditEntry,
+  listExpenseHistory,
+  recordExpenseAudit,
+  toFieldSnapshot,
+} from "@/services/expense-audit.service";
 import { assertCanAccessGroup, listCurrentGroupMemberIds } from "@/services/expense-group.service";
 import {
   createSplitsForExpense,
@@ -17,7 +23,7 @@ import {
   MAX_EXPENSE_DESCRIPTION_LENGTH,
   SUPPORTED_CURRENCIES,
 } from "@/types";
-import { ForbiddenError, InvalidExpenseError, NotFoundError } from "@/utils/errors";
+import { InvalidExpenseError, NotFoundError } from "@/utils/errors";
 
 const CATEGORY_SET = new Set<string>(EXPENSE_CATEGORIES);
 const CURRENCY_SET = new Set(SUPPORTED_CURRENCIES);
@@ -33,7 +39,7 @@ function normalizeDescription(raw: string): string {
 // groups are explicitly out of scope. Reuses Module 1's assertCanAccessGroup
 // for the actual trip-membership + group-visibility check, then layers the
 // "must be the default group" restriction on top.
-async function assertCanAccessMainGroup(groupId: string, requesterId: string) {
+export async function assertCanAccessMainGroup(groupId: string, requesterId: string) {
   const group = await assertCanAccessGroup(groupId, requesterId);
   if (!group.isDefault) {
     throw new InvalidExpenseError("Expenses are only supported in the trip's main group for now");
@@ -159,13 +165,25 @@ export async function createExpense(
     await createSplitsForExpense(tx, expense.id, expense.amount, memberIds);
     const splits = await getSplitsForExpense(tx, expense.id);
 
+    await recordExpenseAudit(tx, {
+      expenseId: expense.id,
+      action: "created",
+      actorUserId: requesterId,
+      previousValues: null,
+      newValues: toFieldSnapshot(expense),
+    });
+
     return { ...expense, splits };
   });
 }
 
-// Loads a non-deleted expense and checks both access (trip membership + main
-// group, via assertCanAccessMainGroup — same identical-404 info-leak protection
-// as getExpense) and modify authorization (creator only). Shared by update/delete.
+// Loads a non-deleted expense and checks access (trip membership + main
+// group, via assertCanAccessMainGroup — same identical-404 info-leak
+// protection as getExpense). Any current trip member may modify any expense
+// in the group — this is a shared, collaborative log, not a per-row
+// ownership model (deliberate policy: see specs/features/007 "any member can
+// edit/delete" section). The audit log is what keeps this safe, not an
+// authorization restriction. Shared by update/delete.
 async function loadModifiableExpense(
   expenseId: string,
   requesterId: string,
@@ -189,10 +207,6 @@ async function loadModifiableExpense(
       throw new NotFoundError("Expense not found");
     }
     throw err;
-  }
-
-  if (expense.createdByUserId !== requesterId) {
-    throw new ForbiddenError("Only the person who logged this expense can modify it");
   }
 
   return { expense, tripId };
@@ -235,14 +249,31 @@ export async function updateExpense(
     }
     const splits = await getSplitsForExpense(tx, expenseId);
 
+    await recordExpenseAudit(tx, {
+      expenseId,
+      action: "updated",
+      actorUserId: requesterId,
+      previousValues: toFieldSnapshot(existing),
+      newValues: toFieldSnapshot(updated),
+    });
+
     return { ...updated, splits };
   });
 }
 
 export async function deleteExpense(expenseId: string, requesterId: string): Promise<void> {
-  await loadModifiableExpense(expenseId, requesterId);
+  const { expense: existing } = await loadModifiableExpense(expenseId, requesterId);
 
-  await db.update(expenses).set({ deletedAt: new Date() }).where(eq(expenses.id, expenseId));
+  await db.transaction(async (tx) => {
+    await tx.update(expenses).set({ deletedAt: new Date() }).where(eq(expenses.id, expenseId));
+    await recordExpenseAudit(tx, {
+      expenseId,
+      action: "deleted",
+      actorUserId: requesterId,
+      previousValues: toFieldSnapshot(existing),
+      newValues: null,
+    });
+  });
 }
 
 export interface ExpenseWithParticipants extends ExpenseRow {
@@ -356,4 +387,35 @@ export async function getExpense(
 
   const splits = await getSplitsForExpense(db, row.expense.id);
   return { ...row.expense, paidBy: row.paidBy, createdBy: row.createdBy, splits };
+}
+
+// Deliberately does NOT filter by deletedAt — the whole point is to be able
+// to see the history of a deleted expense, including the "deleted" entry
+// itself. Authorization still goes through the expense's own group, same as
+// getExpense, so a non-member gets the identical 404 whether or not the
+// expense is soft-deleted.
+export async function getExpenseHistory(
+  expenseId: string,
+  requesterId: string,
+): Promise<ExpenseAuditEntry[]> {
+  const [expense] = await db
+    .select({ expenseGroupId: expenses.expenseGroupId })
+    .from(expenses)
+    .where(eq(expenses.id, expenseId))
+    .limit(1);
+
+  if (!expense) {
+    throw new NotFoundError("Expense not found");
+  }
+
+  try {
+    await assertCanAccessMainGroup(expense.expenseGroupId, requesterId);
+  } catch (err) {
+    if (err instanceof NotFoundError) {
+      throw new NotFoundError("Expense not found");
+    }
+    throw err;
+  }
+
+  return listExpenseHistory(db, expenseId);
 }

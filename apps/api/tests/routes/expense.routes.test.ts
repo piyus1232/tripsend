@@ -326,7 +326,7 @@ describe("PATCH /expenses/:expenseId", () => {
     expect(body.data.amount).toBe(777);
   });
 
-  it("rejects a trip member who isn't the creator with 403", async () => {
+  it("lets any current trip member update an expense they didn't create", async () => {
     const owner = await createTestUser();
     const ownerCookie = await sessionCookieFor(owner);
     const tripId = await createTripViaRoute(ownerCookie, "Route Update Not Creator Trip");
@@ -344,10 +344,12 @@ describe("PATCH /expenses/:expenseId", () => {
       new Request(`http://localhost/expenses/${expenseId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Cookie: memberCookie },
-        body: JSON.stringify({ ...SAMPLE_EXPENSE_BODY, paidByUserId: owner.id }),
+        body: JSON.stringify({ ...SAMPLE_EXPENSE_BODY, description: "Fixed by teammate", paidByUserId: owner.id }),
       }),
     );
-    expect(response.status).toBe(403);
+    const body = (await response.json()) as { data: { description: string } };
+    expect(response.status).toBe(200);
+    expect(body.data.description).toBe("Fixed by teammate");
   });
 
   it("rejects an invalid body with a validation error", async () => {
@@ -400,7 +402,7 @@ describe("DELETE /expenses/:expenseId", () => {
     expect(getResponse.status).toBe(404);
   });
 
-  it("rejects a trip member who isn't the creator with 403", async () => {
+  it("lets any current trip member delete an expense they didn't create", async () => {
     const owner = await createTestUser();
     const ownerCookie = await sessionCookieFor(owner);
     const tripId = await createTripViaRoute(ownerCookie, "Route Delete Not Creator Trip");
@@ -417,7 +419,7 @@ describe("DELETE /expenses/:expenseId", () => {
     const response = await app.handle(
       new Request(`http://localhost/expenses/${expenseId}`, { method: "DELETE", headers: { Cookie: memberCookie } }),
     );
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(200);
   });
 });
 
@@ -534,5 +536,68 @@ describe("expense splitting response contract (Module 4)", () => {
     expect(patchRes.status).toBe(200);
     expect(patchBody.data.splits).toHaveLength(2);
     expect(patchBody.data.splits.reduce((sum, s) => sum + s.shareAmount, 0)).toBe(1000);
+  });
+});
+
+describe("GET /expenses/:expenseId/history", () => {
+  it("rejects requests without a session cookie", async () => {
+    const response = await app.handle(
+      new Request(`http://localhost/expenses/${crypto.randomUUID()}/history`),
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it("returns a 404 for a non-member of the trip", async () => {
+    const owner = await createTestUser();
+    const ownerCookie = await sessionCookieFor(owner);
+    const tripId = await createTripViaRoute(ownerCookie, "Route History Non Member Trip");
+    const groupId = await getDefaultGroupId(tripId);
+    const expenseId = await createExpenseViaRoute(ownerCookie, groupId, {
+      ...SAMPLE_EXPENSE_BODY,
+      paidByUserId: owner.id,
+    });
+
+    const outsider = await createTestUser();
+    const outsiderCookie = await sessionCookieFor(outsider);
+
+    const response = await app.handle(
+      new Request(`http://localhost/expenses/${expenseId}/history`, { headers: { Cookie: outsiderCookie } }),
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it("returns created/updated/deleted entries with actor info, even after deletion", async () => {
+    const owner = await createTestUser();
+    const ownerCookie = await sessionCookieFor(owner);
+    const tripId = await createTripViaRoute(ownerCookie, "Route History Trip");
+    const groupId = await getDefaultGroupId(tripId);
+    const expenseId = await createExpenseViaRoute(ownerCookie, groupId, {
+      ...SAMPLE_EXPENSE_BODY,
+      paidByUserId: owner.id,
+    });
+
+    await app.handle(
+      new Request(`http://localhost/expenses/${expenseId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Cookie: ownerCookie },
+        body: JSON.stringify({ ...SAMPLE_EXPENSE_BODY, amount: 999, paidByUserId: owner.id }),
+      }),
+    );
+    await app.handle(
+      new Request(`http://localhost/expenses/${expenseId}`, { method: "DELETE", headers: { Cookie: ownerCookie } }),
+    );
+
+    const response = await app.handle(
+      new Request(`http://localhost/expenses/${expenseId}/history`, { headers: { Cookie: ownerCookie } }),
+    );
+    const body = (await response.json()) as {
+      data: { history: Array<{ action: string; actor: { userId: string } }> };
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.data.history.map((h) => h.action)).toEqual(["created", "updated", "deleted"]);
+    for (const entry of body.data.history) {
+      expect(entry.actor.userId).toBe(owner.id);
+    }
   });
 });

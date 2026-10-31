@@ -190,3 +190,65 @@ Section 3.1 explicitly asked to inspect the schema before deciding whether a com
 ### What's NOT done
 
 Private-group splitting, subset-participant selection, custom amount/percentage splits, balances, debt simplification, settlements/repayments, recurring expenses — all explicitly out of scope per the spec.
+
+## Module 5: Net Balances & Debt Simplification
+
+One decision confirmed with the user before building (via `AskUserQuestion`): a former trip member's historical paid/owed amounts still count toward the group's balance (the money was really spent), and the balance list shows them plainly with a "left the trip" label, rather than hiding or anonymizing them.
+
+### Why "balances sum to zero" doesn't need active enforcement — it's guaranteed by construction
+
+Checked this by reasoning through the invariants already established, rather than assuming either way. Every expense's split rows always sum exactly to that expense's `amount` (Module 4's `calculateEqualSplits` + the `expense_splits` CHECK/unique constraints guarantee this on every write). Summed across all members: `Σ totalPaid` always equals the sum of every expense's `amount` (each expense has exactly one payer), and `Σ totalShare` always equals the same sum (each expense's shares sum to its own amount). So `Σ netBalance = Σ totalPaid − Σ totalShare` is always `0`, per currency, as a direct consequence of data already written by earlier modules — there's no code path that could violate it without some other invariant already being broken. A defensive sum-to-zero assertion is still included in `balance.service.ts` (logs + throws rather than returning silently-wrong numbers), per the spec's explicit "detect and surface, don't silently hide" instruction — but it's belt-and-suspenders, not something expected to ever fire.
+
+### Schema
+
+None. This module is entirely read-side — no new tables, no migration. `getMainGroupBalances` computes everything from `expenses`/`expense_splits` (Module 2/4) at request time.
+
+### Balance calculation (`balance.service.ts`)
+
+- Two bounded aggregate queries regardless of expense count: `SUM(amount) GROUP BY paidByUserId, currency` (active expenses only) and `SUM(shareAmount) GROUP BY userId, currency` (joined to `expenses`, same active-only filter). Merged in memory into `{totalPaid, totalShare, netBalance}` per `(userId, currency)`.
+- A single `users` lookup (`WHERE id IN (...)`) for display names/emails across every userId that appears in either aggregate — current or former member.
+- **Former members**: `listCurrentGroupMemberIds` (Module 4's helper) gives the current member set; anyone in the balance data who isn't in that set is a former member, returned with `isCurrentMember: false`. Their name/email/numbers are still returned in full — per the confirmed decision above — since they already appear identically on historical expenses' `paidBy`/`createdBy` fields, and hiding them here would make the group's balances look wrong to current members without actually making them accurate.
+- `assertCanAccessMainGroup` (previously private to `expense.service.ts`) was exported for reuse here — same auth check as Modules 2–4, no new authorization logic.
+
+### Debt simplification (`debt-simplification.service.ts`)
+
+Standard greedy "largest debtor vs largest creditor" settle-up: sort debtors and creditors once (descending by amount owed/owed-to, ties broken by ascending userId for determinism), then walk both sorted lists with two pointers, matching as much as possible before advancing whichever side reaches zero. This is **not** guaranteed to produce the globally minimum number of transfers (true minimality is an NP-hard subset-matching problem) — documented as a deliberate trade-off, matching the spec's explicit allowance for a "deterministic greedy" approach. Bounded at `debtors + creditors − 1` transfers.
+
+### Response shape
+
+New endpoint: `GET /expense-groups/:groupId/balances`, mirroring the existing `/expense-groups/:groupId/expenses` URL pattern. Returns `{ balances: [{ currency, members: [{userId, name, email, totalPaid, totalShare, netBalance, isCurrentMember}], suggestedTransfers: [{fromUserId, toUserId, amount}] }] }` — one entry per currency that has any expenses, sorted by currency code. A Main group with zero expenses returns an empty array (not a list of zero-balance members), so the frontend shows "no expenses yet" rather than fabricating a settled-looking table.
+
+### Tests
+
+21 new tests (8 debt-simplification unit, 10 balance-calculation integration, 3 route-level contract) covering: empty group, single expense, multiple payers, exact-share payer (zero net balance), soft-delete exclusion, amount-edit reflecting the recalculated total, multi-currency separation, former-member inclusion with the correct label, non-member/private-group rejection, and the debt-simplification invariants (every transfer positive/non-self/non-duplicate, each debtor's outgoing total equals their debt, each creditor's incoming total equals their credit, applying all transfers zeroes every included member, deterministic regardless of input order, tie-break by ascending userId). Full suite: 195/195 passing (2 unrelated R2-network-latency tests in `export.service.test.ts` flaked under full-suite load and passed cleanly in isolation — same transient pattern documented in Module 2, not a regression, verified directly rather than assumed).
+
+### What's NOT done
+
+Repayment recording, partial settlements, settlement history, "mark as paid," currency conversion — all explicitly out of scope per the spec. The suggested transfers are read-only output; nothing is persisted.
+
+## Module 6: Collaborative Edit/Delete Permissions + Audit Trail
+
+Not from the pasted context file — a direct ask from the user, following a user-provided permission-model recommendation for collaborative trip expenses. Scoped down deliberately: the user's original proposal also included "custom split-participant selection" (a new split mode, explicitly out-of-scope in every module so far) and "repayment recording" (explicitly deferred to a future Module 6 in the Module 5 spec itself) — both were cut from this module's scope on review and left for their own future modules. What shipped here is just the permission change plus the audit trail that makes it safe.
+
+### The permission change
+
+`loadModifiableExpense` (shared by `updateExpense`/`deleteExpense`) no longer checks `expense.createdByUserId !== requesterId`. Any current trip member who can access the Main group (the same `assertCanAccessMainGroup` check as every other expense endpoint) may now edit or delete any expense in it — this is a deliberate reversal of Module 3's "creator only" rule, confirmed with the user. This required rewriting (not just adding to) four existing Module 3 tests that asserted 403-for-non-creator on update/delete — they now assert success instead, since that's the correct behavior under the new policy.
+
+### Audit trail (`expense-audit.service.ts`)
+
+- New `expense_audit_log` table: `id`, `expenseId` (fk→expenses, cascade), `action` (`created`/`updated`/`deleted` enum), `actorUserId` (fk→users, **restrict** — same reasoning as every other actor/payer FK in this feature: a user's history can't be silently erased), `previousValues`/`newValues` (nullable `jsonb` snapshots of the editable fields — description/amount/currency/category/paidByUserId/expenseDate), `createdAt`. No migration backfill — history starts recording from this module forward; existing expenses simply have no `created` entry, same "don't fabricate history" principle as every prior module's legacy-data handling.
+- One row per action, full before/after field snapshot each time (not per-field diff rows) — simpler, and sufficient since this is read-back/display data, never queried structurally.
+- `createExpense`/`updateExpense` write their audit row inside the same transaction as the expense write (already transactional since Module 4). `deleteExpense` previously ran no transaction at all — now wrapped in one so the soft-delete and its audit row commit or roll back together.
+- `GET /expenses/:expenseId/history` — authorized identically to `getExpense` (current Main-group member, identical-404 for non-access), but **deliberately not filtered by `deletedAt`** — the entire point is being able to see the history of something that was deleted, including the `deleted` entry itself.
+
+### Frontend (this round)
+
+Per the user's explicit choice, only "Added by X" is shown on each expense row this round — `createdBy.name ?? createdBy.email`, using the enrichment path already built for `paidBy` (client-side lookup against `trip.members` for create/update responses, server-joined for list/get). The Edit/Delete icon buttons, previously gated by `isCreator`, now show for any current member on every row — the direct visible consequence of the permission change. A full expandable "View history" panel using the new history endpoint was explicitly deferred, not forgotten; the backend (schema, write-path, read API) is already in place for it.
+
+### Tests
+
+16 new tests (6 audit-service integration, 3 route-level contract) plus 4 Module 3 tests rewritten from "rejects non-creator with 403" to "any member succeeds." Covers: `created` entry on creation (no previous values, actor = creator), `updated` entry with correct before/after snapshots and the *acting* member as actor (not necessarily the creator), `deleted` entry with a pre-deletion snapshot and no new values, chronological ordering across a full create→update→delete lifecycle, history remaining readable after soft-deletion, non-member/non-existent-expense 404s. Full suite: 204/204 passing.
+
+### What's NOT done
+
+Custom split-participant selection and repayment recording — both explicitly cut from this module's scope (see above) and left for their own future modules. No "View history" UI panel yet (backend-ready, not surfaced). No way to restore/undo from the audit trail — it's a read-only record, not a version-control system.

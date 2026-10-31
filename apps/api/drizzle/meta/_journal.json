@@ -78,6 +78,13 @@
       "when": 1793264485598,
       "tag": "0010_fine_dexter_bennett",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1793272162763,
+      "tag": "0011_thick_spyke",
+      "breakpoints": true
     }
   ]
 }

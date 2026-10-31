@@ -23,6 +23,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddExpenseDialog } from "@/components/expenses/add-expense-dialog";
+import { BalancesSection } from "@/components/expenses/balances-section";
 import { CATEGORY_ICON, CATEGORY_LABEL } from "@/components/expenses/expense-category";
 import { ApiError } from "@/lib/api/client";
 import { listExpenseGroups } from "@/lib/api/expense-group";
@@ -84,17 +85,14 @@ function totalsByCurrency(items: ExpenseWithParticipants[]): Map<string, { amoun
 
 function ExpenseRow({
   expense,
-  currentUserId,
   onEdit,
   onDeleted,
 }: {
   expense: ExpenseWithParticipants;
-  currentUserId: string | undefined;
   onEdit: (expense: ExpenseWithParticipants) => void;
   onDeleted: (expense: ExpenseWithParticipants) => void;
 }) {
   const Icon = CATEGORY_ICON[expense.category];
-  const isCreator = currentUserId === expense.createdByUserId;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -121,33 +119,31 @@ function ExpenseRow({
           <p className="truncate text-sm font-medium text-foreground">{expense.description}</p>
           <p className="text-xs text-muted-foreground">
             {CATEGORY_LABEL[expense.category]} · Paid by {expense.paidBy.name ?? expense.paidBy.email} ·{" "}
-            {formatDate(expense.expenseDate)}
+            {formatDate(expense.expenseDate)} · Added by {expense.createdBy.name ?? expense.createdBy.email}
           </p>
         </div>
         <p className="shrink-0 text-sm font-medium text-foreground">{formatMoney(expense.amount, expense.currency)}</p>
-        {isCreator && (
-          <div className="flex shrink-0 items-center gap-0.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Edit expense"
-              onClick={() => onEdit(expense)}
-            >
-              <Pencil className="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Delete expense"
-              className="text-muted-foreground hover:text-destructive"
-              onClick={() => setDeleteOpen(true)}
-            >
-              <Trash2 className="size-3.5" />
-            </Button>
-          </div>
-        )}
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Edit expense"
+            onClick={() => onEdit(expense)}
+          >
+            <Pencil className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Delete expense"
+            className="text-muted-foreground hover:text-destructive"
+            onClick={() => setDeleteOpen(true)}
+          >
+            <Trash2 className="size-3.5" />
+          </Button>
+        </div>
       </div>
 
       <div className="ml-12 flex flex-col gap-1 rounded-md bg-muted/40 px-3 py-2">
@@ -192,6 +188,7 @@ export function ExpenseDashboard({ tripId }: { tripId: string }) {
   const [state, setState] = useState<State>({ status: "loading" });
   const [loadingMore, setLoadingMore] = useState(false);
   const [dialogTarget, setDialogTarget] = useState<"closed" | "add" | ExpenseWithParticipants>("closed");
+  const [balancesRefreshKey, setBalancesRefreshKey] = useState(0);
 
   useEffect(() => {
     if (authStatus !== "authenticated") return;
@@ -325,6 +322,7 @@ export function ExpenseDashboard({ tripId }: { tripId: string }) {
       addToTotals(next, expense.currency, expense.amount);
       return next;
     });
+    setBalancesRefreshKey((key) => key + 1);
   }
 
   function handleUpdated(previous: ExpenseWithParticipants, updated: Expense) {
@@ -343,6 +341,7 @@ export function ExpenseDashboard({ tripId }: { tripId: string }) {
       addToTotals(next, updated.currency, updated.amount);
       return next;
     });
+    setBalancesRefreshKey((key) => key + 1);
   }
 
   function handleDeleted(deleted: ExpenseWithParticipants) {
@@ -354,6 +353,7 @@ export function ExpenseDashboard({ tripId }: { tripId: string }) {
       subtractFromTotals(next, deleted.currency, deleted.amount);
       return next;
     });
+    setBalancesRefreshKey((key) => key + 1);
   }
 
   if (state.status === "loading" || authStatus !== "authenticated") {
@@ -466,6 +466,8 @@ export function ExpenseDashboard({ tripId }: { tripId: string }) {
         </Card>
       </div>
 
+      <BalancesSection groupId={groupId} refreshKey={balancesRefreshKey} />
+
       <div className="flex items-center gap-2">
         <div className="relative flex-1">
           <Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -496,7 +498,6 @@ export function ExpenseDashboard({ tripId }: { tripId: string }) {
                 <ExpenseRow
                   key={expense.id}
                   expense={expense}
-                  currentUserId={user?.id}
                   onEdit={setDialogTarget}
                   onDeleted={handleDeleted}
                 />

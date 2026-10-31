@@ -397,7 +397,7 @@ describe("updateExpense", () => {
     expect(updated.updatedAt.getTime()).toBeGreaterThan(updated.createdAt.getTime());
   });
 
-  it("rejects a trip member who isn't the creator with 403", async () => {
+  it("lets any current trip member update an expense they didn't create", async () => {
     const owner = await createTestUser();
     const member = await createTestUser();
     const { trip } = await createTrip(owner.id, "Update Not Creator Trip");
@@ -411,15 +411,16 @@ describe("updateExpense", () => {
       paidByUserId: owner.id,
     });
 
-    await expect(
-      updateExpense(expense.id, member.id, {
-        description: "Hijacked",
-        amount: 1,
-        currency: "INR",
-        category: "food",
-        paidByUserId: owner.id,
-      }),
-    ).rejects.toMatchObject({ status: 403 });
+    const updated = await updateExpense(expense.id, member.id, {
+      description: "Fixed by teammate",
+      amount: 150,
+      currency: "INR",
+      category: "food",
+      paidByUserId: owner.id,
+    });
+
+    expect(updated.description).toBe("Fixed by teammate");
+    expect(updated.amount).toBe(150);
   });
 
   it("rejects a non-member of the trip with 404", async () => {
@@ -519,7 +520,7 @@ describe("deleteExpense", () => {
     expect(row?.deletedAt).not.toBeNull();
   });
 
-  it("rejects a trip member who isn't the creator with 403", async () => {
+  it("lets any current trip member delete an expense they didn't create", async () => {
     const owner = await createTestUser();
     const member = await createTestUser();
     const { trip } = await createTrip(owner.id, "Delete Not Creator Trip");
@@ -533,7 +534,9 @@ describe("deleteExpense", () => {
       paidByUserId: owner.id,
     });
 
-    await expect(deleteExpense(expense.id, member.id)).rejects.toMatchObject({ status: 403 });
+    await deleteExpense(expense.id, member.id);
+
+    await expect(getExpense(expense.id, owner.id)).rejects.toMatchObject({ status: 404 });
   });
 
   it("rejects a non-member of the trip with 404", async () => {

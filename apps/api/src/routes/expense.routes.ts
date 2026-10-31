@@ -3,6 +3,7 @@ import {
   createExpenseHandler,
   deleteExpenseHandler,
   getExpenseHandler,
+  getExpenseHistoryHandler,
   listExpensesHandler,
   updateExpenseHandler,
 } from "@/controllers/expense.controller";
@@ -46,6 +47,11 @@ export const expenseRoutes = new Elysia()
     body: expenseBody,
   })
   .delete("/expenses/:expenseId", deleteExpenseHandler, {
+    params: t.Object({
+      expenseId: t.String({ format: "uuid" }),
+    }),
+  })
+  .get("/expenses/:expenseId/history", getExpenseHistoryHandler, {
     params: t.Object({
       expenseId: t.String({ format: "uuid" }),
     }),

@@ -11,7 +11,9 @@ export * from "./expense-group.model";
 export * from "./expense-group-member.model";
 export * from "./expense.model";
 export * from "./expense-split.model";
+export * from "./expense-audit-log.model";
 
+import { expenseAuditLog } from "./expense-audit-log.model";
 import { expenseGroupMembers } from "./expense-group-member.model";
 import { expenseGroups } from "./expense-group.model";
 import { expenseSplits } from "./expense-split.model";
@@ -40,4 +42,5 @@ export const schema = {
   expenseGroupMembers,
   expenses,
   expenseSplits,
+  expenseAuditLog,
 };
