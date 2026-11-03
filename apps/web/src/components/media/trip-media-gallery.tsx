@@ -3,8 +3,11 @@
 import { Heart, ImageOff, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { MediaTile } from "@/components/media/media-tile";
 import type { TripMedia } from "@/lib/api/media";
+import type { TripMemberWithUser } from "@/lib/api/trips";
+import { set } from "zod";
 
 function groupByDay(media: TripMedia[]): Array<[string, TripMedia[]]> {
   const groups = new Map<string, TripMedia[]>();
@@ -28,26 +31,31 @@ export function TripMediaGallery({
   media,
   currentUserId,
   isTripOwner,
+  members,
   onDelete,
   onBulkDelete,
   onToggleFavorite,
   onDownload,
   onOpen,
+  onUpload,
   id,
 }: {
   media: TripMedia[];
   currentUserId: string | undefined;
   isTripOwner: boolean;
+  members: TripMemberWithUser[];
   onDelete: (id: string) => void;
   onBulkDelete: (ids: string[]) => void;
   onToggleFavorite: (id: string) => void;
   onDownload: (id: string) => void;
   onOpen: (id: string) => void;
+  onUpload: () => void;
   id?: string;
 }) {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const visible = favoritesOnly ? media.filter((item) => item.isFavorited) : media;
   const canDeleteAny = isTripOwner || media.some((item) => item.uploaderUserId === currentUserId);
@@ -71,6 +79,7 @@ export function TripMediaGallery({
 
   function handleBulkDelete() {
     onBulkDelete(Array.from(selected));
+    setDeleteOpen(false);
     exitSelectionMode();
   }
 
@@ -99,7 +108,7 @@ export function TripMediaGallery({
               variant="destructive"
               size="sm"
               disabled={selected.size === 0}
-              onClick={handleBulkDelete}
+              onClick={() => setDeleteOpen(true)}
             >
               <Trash2 />
               Delete
@@ -125,6 +134,11 @@ export function TripMediaGallery({
           <p className="text-sm text-muted-foreground">
             {favoritesOnly ? "No favorites yet." : "No photos or videos yet."}
           </p>
+          {favoritesOnly ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => setFavoritesOnly(false)}>Show all media</Button>
+          ) : (
+            <Button type="button" variant="outline" size="sm" onClick={onUpload}>Upload media</Button>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-6">
@@ -136,11 +150,12 @@ export function TripMediaGallery({
                   {items.length} {items.length === 1 ? "item" : "items"}
                 </p>
               </div>
-              <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-6">
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
                 {items.map((item) => (
                   <MediaTile
                     key={item.id}
                     item={item}
+                    uploader={members.find((member) => member.userId === item.uploaderUserId)}
                     canDelete={isTripOwner || item.uploaderUserId === currentUserId}
                     onDelete={onDelete}
                     canFavorite
@@ -157,6 +172,18 @@ export function TripMediaGallery({
           ))}
         </div>
       )}
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {selected.size} selected files?</AlertDialogTitle>
+            <AlertDialogDescription>These files will be removed from the trip for everyone. This cannot be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={handleBulkDelete}>Delete files</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

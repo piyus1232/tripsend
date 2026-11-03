@@ -10,7 +10,7 @@ export default async function TripInvitePage({
   const { tripId } = await params;
 
   return (
-    <div className="flex flex-1 items-start justify-center pt-8 sm:pt-16">
+    <div className="flex justify-center pt-2">
       <GenerateInviteCard tripId={tripId} />
     </div>
   );

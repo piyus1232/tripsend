@@ -3,7 +3,13 @@ import { apiFetch } from "./client";
 export interface Trip {
   id: string;
   name: string;
-  status: string;
+  status: "active" | "completed" | "archived";
+  destination: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  currency: string;
+  coverGradient: "teal" | "ocean" | "sunset" | "slate";
+  coverMediaId: string | null;
   createdByUserId: string;
   createdAt: string;
   updatedAt: string;
@@ -11,6 +17,8 @@ export interface Trip {
 
 export interface TripWithMemberCount extends Trip {
   memberCount: number;
+  spending: Array<{ currency: string; amount: number }>;
+  coverUrl: string | null;
 }
 
 export interface TripMembership {
@@ -60,10 +68,26 @@ export interface JoinViaInviteResult {
   alreadyMember: boolean;
 }
 
-export function createTrip(name: string): Promise<CreateTripResult> {
+export interface CreateTripInput {
+  name: string;
+  destination?: string;
+  startDate?: string;
+  endDate?: string;
+  currency?: string;
+  coverGradient?: Trip["coverGradient"];
+}
+
+export function createTrip(input: CreateTripInput): Promise<CreateTripResult> {
   return apiFetch<CreateTripResult>("/trips", {
     method: "POST",
-    body: JSON.stringify({ name }),
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateTripDetails(tripId: string, details: Partial<Pick<Trip, "destination" | "startDate" | "endDate" | "currency" | "coverGradient" | "coverMediaId" | "status">>): Promise<Trip> {
+  return apiFetch<Trip>(`/trips/${tripId}/details`, {
+    method: "PATCH",
+    body: JSON.stringify(details),
   });
 }
 

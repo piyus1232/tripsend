@@ -90,7 +90,7 @@ export function MediaLightbox({
             onClick={() => onToggleFavorite(item.id)}
             className="text-white hover:bg-white/10 hover:text-white"
           >
-            <Heart className={cn("size-5", item.isFavorited && "fill-rose-500 text-rose-500")} />
+            <Heart className={cn("size-5", item.isFavorited && "fill-[var(--favorite-foreground)] text-[var(--favorite-foreground)]")} />
           </Button>
           <Button
             type="button"

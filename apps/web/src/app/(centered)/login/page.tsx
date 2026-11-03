@@ -22,7 +22,7 @@ export default function LoginPage() {
     return (
       <div className="flex flex-col items-center gap-6">
         <Skeleton className="h-8 w-32" />
-        <Skeleton className="h-11 w-full" />
+        <Skeleton className="h-11 w-full rounded-lg" />
       </div>
     );
   }
@@ -31,7 +31,7 @@ export default function LoginPage() {
     <div className="flex flex-col items-center gap-8 text-center">
       <TripSendLogo />
       <div className="flex flex-col gap-2">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">
           Welcome to TripSend
         </h1>
         <p className="text-sm text-muted-foreground">

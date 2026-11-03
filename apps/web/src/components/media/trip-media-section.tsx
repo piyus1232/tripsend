@@ -7,28 +7,28 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
+import { PageHeader } from "@/components/shell/page-header";
 import { ExportTripButton } from "@/components/media/export-trip-button";
 import { MediaLightbox } from "@/components/media/media-lightbox";
 import { RecentlyUploadedRow } from "@/components/media/recently-uploaded-row";
 import { TripMediaGallery } from "@/components/media/trip-media-gallery";
-import { TripMediaStats } from "@/components/media/trip-media-stats";
 import { useMediaUpload } from "@/components/media/use-media-upload";
 import { useTripMedia } from "@/components/media/use-trip-media";
 import { ApiError } from "@/lib/api/client";
-import { getMediaDownloadUrl, type TripMedia } from "@/lib/api/media";
+import { getMediaDownloadUrl } from "@/lib/api/media";
 import { triggerBrowserDownload } from "@/lib/download";
+import { useReadyTrip } from "@/components/trips/trip-provider";
 
 export function TripMediaSection({
   tripId,
   currentUserId,
   isTripOwner,
-  onMediaLoaded,
 }: {
   tripId: string;
   currentUserId: string | undefined;
   isTripOwner: boolean;
-  onMediaLoaded?: (media: TripMedia[]) => void;
 }) {
+  const trip = useReadyTrip();
   const [refreshKey, setRefreshKey] = useState(0);
   const { state, removeMedia, removeMediaBulk, toggleFavorite } = useTripMedia(tripId, refreshKey);
   const { items, addFiles } = useMediaUpload(tripId, () =>
@@ -37,14 +37,13 @@ export function TripMediaSection({
   const inputRef = useRef<HTMLInputElement>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
-  useEffect(() => {
-    if (state.status === "ready") {
-      onMediaLoaded?.(state.media);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only notify the parent when the media list itself changes, not on every onMediaLoaded identity change
-  }, [state]);
-
   const inProgress = items.filter((item) => item.status !== "complete");
+
+  useEffect(() => {
+    const openPicker = () => inputRef.current?.click();
+    window.addEventListener("trip:upload-media", openPicker);
+    return () => window.removeEventListener("trip:upload-media", openPicker);
+  }, []);
 
   async function handleFilesSelected(event: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
@@ -60,6 +59,7 @@ export function TripMediaSection({
   async function handleDelete(mediaId: string) {
     try {
       await removeMedia(mediaId);
+      toast.success("File deleted");
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Couldn't delete that file";
       toast.error(message);
@@ -69,6 +69,7 @@ export function TripMediaSection({
   async function handleBulkDelete(mediaIds: string[]) {
     try {
       const { skippedCount } = await removeMediaBulk(mediaIds);
+      if (mediaIds.length > skippedCount) toast.success("Selected files deleted");
       if (skippedCount > 0) {
         toast.error(
           `You can only delete your own uploads — skipped ${skippedCount} item${skippedCount === 1 ? "" : "s"}`,
@@ -83,6 +84,7 @@ export function TripMediaSection({
   async function handleToggleFavorite(mediaId: string) {
     try {
       await toggleFavorite(mediaId);
+      toast.success("Favorite updated");
     } catch {
       toast.error("Couldn't update favorite");
     }
@@ -104,26 +106,36 @@ export function TripMediaSection({
     if (index >= 0) setLightboxIndex(index);
   }
 
+  const mediaCount = state.status === "ready" ? state.media.length : null;
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <h2 className="text-sm font-medium text-foreground">Photos &amp; videos</h2>
-        <input
-          ref={inputRef}
-          type="file"
-          multiple
-          accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
-          className="hidden"
-          onChange={handleFilesSelected}
-        />
-        <div className="flex items-center gap-2">
-          {state.status === "ready" && state.media.length > 0 && <ExportTripButton tripId={tripId} />}
-          <Button type="button" onClick={() => inputRef.current?.click()}>
-            <ImagePlus />
-            Upload media
-          </Button>
-        </div>
-      </div>
+    <div className="flex flex-col gap-6">
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
+        className="hidden"
+        onChange={handleFilesSelected}
+      />
+      <PageHeader
+        level="section"
+        title="Trip media"
+        description={
+          mediaCount === null
+            ? "Everything shared by the people on this trip"
+            : `${mediaCount} ${mediaCount === 1 ? "file" : "files"} · shared by everyone on the trip`
+        }
+        actions={
+          <>
+            {mediaCount !== null && mediaCount > 0 && <ExportTripButton tripId={tripId} />}
+            <Button type="button" variant="outline" onClick={() => inputRef.current?.click()}>
+              <ImagePlus />
+              Upload media
+            </Button>
+          </>
+        }
+      />
 
       {inProgress.length > 0 && (
         <div className="flex gap-3 overflow-x-auto pb-1">
@@ -153,9 +165,9 @@ export function TripMediaSection({
       )}
 
       {state.status === "loading" && (
-        <div className="grid grid-cols-3 gap-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} className="h-20 rounded-lg" />
+        <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="aspect-square rounded-xl" />
           ))}
         </div>
       )}
@@ -169,11 +181,11 @@ export function TripMediaSection({
 
       {state.status === "ready" && (
         <>
-          <TripMediaStats media={state.media} />
           <RecentlyUploadedRow
             media={state.media}
             currentUserId={currentUserId}
             isTripOwner={isTripOwner}
+            members={trip.members}
             onDelete={handleDelete}
             onToggleFavorite={handleToggleFavorite}
             onDownload={handleDownload}
@@ -184,11 +196,13 @@ export function TripMediaSection({
             media={state.media}
             currentUserId={currentUserId}
             isTripOwner={isTripOwner}
+            members={trip.members}
             onDelete={handleDelete}
             onBulkDelete={handleBulkDelete}
             onToggleFavorite={handleToggleFavorite}
             onDownload={handleDownload}
             onOpen={handleOpen}
+            onUpload={() => inputRef.current?.click()}
           />
           <MediaLightbox
             media={state.media}

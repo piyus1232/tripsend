@@ -1,7 +1,7 @@
 import { alias } from "drizzle-orm/pg-core";
 import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db/client";
-import { expenses, tripMembers, users } from "@/models";
+import { expenses, trips, tripMembers, users } from "@/models";
 import {
   type ExpenseAuditEntry,
   listExpenseHistory,
@@ -15,6 +15,9 @@ import {
   getSplitsForExpenseIds,
   recalculateSplitsForExpense,
 } from "@/services/expense-split.service";
+import { createNotifications, notificationRecipients } from "@/services/notification.service";
+import { publishNotification } from "@/services/realtime.service";
+import { getDisplayName } from "@/services/trip.service";
 import type { ExpenseCategory, ExpenseParticipant, ExpenseRow, ExpenseSplitShare } from "@/types";
 import {
   EXPENSE_CATEGORIES,
@@ -139,8 +142,11 @@ export async function createExpense(
   const fields = validateExpenseFields(input);
   await assertPayerIsTripMember(group.tripId, input.paidByUserId);
 
-  return db.transaction(async (tx) => {
-    const [expense] = await tx
+  const [trip] = await db.select({ name: trips.name }).from(trips).where(eq(trips.id, group.tripId)).limit(1);
+  const actorDisplayName = await getDisplayName(requesterId);
+
+  const { expense, splits, createdNotifications } = await db.transaction(async (tx) => {
+    const [insertedExpense] = await tx
       .insert(expenses)
       .values({
         expenseGroupId: groupId,
@@ -154,27 +160,50 @@ export async function createExpense(
       })
       .returning();
 
-    if (!expense) {
+    if (!insertedExpense) {
       throw new Error("Failed to create expense");
     }
 
     // Equal split among every current Main group member, including the payer —
     // read inside the same transaction as the insert above so the snapshot is
-    // consistent with whatever this transaction just committed to.
+    // consistent with whatever this transaction just committed to. The same
+    // member list doubles as the notification recipient set below — no need
+    // for a second query just for that.
     const memberIds = await listCurrentGroupMemberIds(tx, groupId);
-    await createSplitsForExpense(tx, expense.id, expense.amount, memberIds);
-    const splits = await getSplitsForExpense(tx, expense.id);
+    await createSplitsForExpense(tx, insertedExpense.id, insertedExpense.amount, memberIds);
+    const insertedSplits = await getSplitsForExpense(tx, insertedExpense.id);
 
     await recordExpenseAudit(tx, {
-      expenseId: expense.id,
+      expenseId: insertedExpense.id,
       action: "created",
       actorUserId: requesterId,
       previousValues: null,
-      newValues: toFieldSnapshot(expense),
+      newValues: toFieldSnapshot(insertedExpense),
     });
 
-    return { ...expense, splits };
+    const recipients = notificationRecipients(memberIds, requesterId);
+    const created = await createNotifications(tx, {
+      recipientUserIds: recipients,
+      type: "expense_added",
+      actorUserId: requesterId,
+      tripId: group.tripId,
+      payload: {
+        tripName: trip?.name,
+        actorDisplayName,
+        description: insertedExpense.description,
+        amount: insertedExpense.amount,
+        currency: insertedExpense.currency,
+      },
+    });
+
+    return { expense: insertedExpense, splits: insertedSplits, createdNotifications: created };
   });
+
+  for (const notification of createdNotifications) {
+    publishNotification(notification.recipientUserId, notification);
+  }
+
+  return { ...expense, splits };
 }
 
 // Loads a non-deleted expense and checks access (trip membership + main

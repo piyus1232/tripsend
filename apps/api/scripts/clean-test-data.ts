@@ -1,6 +1,6 @@
 import { inArray, like, or } from "drizzle-orm";
 import { db } from "@/db/client";
-import { expenses, users } from "@/models";
+import { expenseSettlements, expenses, users } from "@/models";
 import { logger } from "@/utils/logger";
 
 const TEST_EMAIL_PATTERN = "%@example.com";
@@ -30,9 +30,23 @@ async function cleanTestData() {
     .delete(expenses)
     .where(or(inArray(expenses.paidByUserId, testUserIds), inArray(expenses.createdByUserId, testUserIds)));
 
+  // expense_settlements.fromUserId/toUserId/recordedByUserId are also ON
+  // DELETE RESTRICT, same reasoning — and this table isn't reachable via
+  // expenses' own cascade (it's scoped by expenseGroupId, not expenseId), so
+  // it needs its own explicit, scoped delete too.
+  await db
+    .delete(expenseSettlements)
+    .where(
+      or(
+        inArray(expenseSettlements.fromUserId, testUserIds),
+        inArray(expenseSettlements.toUserId, testUserIds),
+        inArray(expenseSettlements.recordedByUserId, testUserIds),
+      ),
+    );
+
   await db.delete(users).where(like(users.email, TEST_EMAIL_PATTERN));
 
-  logger.info("Test data cleaned (expenses removed explicitly; trips/memberships/invites cascade-deleted with their owning user)");
+  logger.info("Test data cleaned (expenses/settlements removed explicitly; trips/memberships/invites cascade-deleted with their owning user)");
 }
 
 cleanTestData()

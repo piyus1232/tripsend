@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, ImagePlus, LogOut, Trash2, UserMinus, UserPlus } from "lucide-react";
+import { Bell, CircleCheck, ImagePlus, LogOut, Receipt, Trash2, UserMinus, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,7 +9,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { formatRelativeTime } from "@/lib/format";
+import { formatMoney, formatRelativeTime } from "@/lib/format";
 import type { Notification, NotificationType } from "@/lib/api/notifications";
 import { useNotifications } from "@/lib/notifications/notification-context";
 import { cn } from "@/lib/utils";
@@ -20,6 +20,8 @@ const ICON_BY_TYPE: Record<NotificationType, typeof Bell> = {
   trip_member_removed: UserMinus,
   trip_deleted: Trash2,
   trip_media_uploaded: ImagePlus,
+  expense_added: Receipt,
+  expense_settled: CircleCheck,
 };
 
 // Deleted/removed-from trips are never a safe link target — don't offer a
@@ -28,7 +30,19 @@ const LINKABLE_TYPES = new Set<NotificationType>([
   "trip_member_joined",
   "trip_member_left",
   "trip_media_uploaded",
+  "expense_added",
+  "expense_settled",
 ]);
+
+// Expense-related notifications are only useful once you're looking at the
+// expense dashboard, not the generic trip page — the rest stay on the trip.
+const EXPENSE_TYPES = new Set<NotificationType>(["expense_added", "expense_settled"]);
+
+function linkHrefFor(notification: Notification): string {
+  return EXPENSE_TYPES.has(notification.type)
+    ? `/trips/${notification.tripId}/expenses`
+    : `/trips/${notification.tripId}`;
+}
 
 function describe(notification: Notification): string {
   const { type, payload } = notification;
@@ -57,6 +71,16 @@ function describe(notification: Notification): string {
               ? "photo"
               : "photos";
       return `${actor} uploaded ${count} ${noun} to "${tripName}".`;
+    }
+    case "expense_added": {
+      const amount = formatMoney(payload.amount ?? 0, payload.currency ?? "INR");
+      return `${actor} added "${payload.description ?? "an expense"}" (${amount}) to "${tripName}".`;
+    }
+    case "expense_settled": {
+      const amount = formatMoney(payload.amount ?? 0, payload.currency ?? "INR");
+      const from = payload.fromDisplayName ?? "Someone";
+      const to = payload.toDisplayName ?? "someone";
+      return `${from} paid ${to} ${amount} in "${tripName}".`;
     }
     default:
       return "New trip activity.";
@@ -97,7 +121,7 @@ function NotificationRow({ notification }: { notification: Notification }) {
   if (isLinkable) {
     return (
       <Link
-        href={`/trips/${notification.tripId}`}
+        href={linkHrefFor(notification)}
         onClick={() => void markRead(notification.id)}
         className="block transition-colors hover:bg-muted"
       >
@@ -124,10 +148,10 @@ export function NotificationBell() {
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button type="button" variant="ghost" size="icon" aria-label="Notifications" className="relative">
+          <Button type="button" variant="ghost" size="icon" aria-label="Notifications" title="Notifications" className="relative">
             <Bell />
             {unreadCount > 0 && (
-              <span className="absolute top-1 right-1 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground">
+              <span className="absolute top-1.5 right-1.5 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[0.625rem] font-medium text-primary-foreground">
                 {unreadCount > 9 ? "9+" : unreadCount}
               </span>
             )}

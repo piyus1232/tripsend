@@ -7,6 +7,8 @@ export const notificationType = pgEnum("notification_type", [
   "trip_member_removed",
   "trip_deleted",
   "trip_media_uploaded",
+  "expense_added",
+  "expense_settled",
 ]);
 
 export const notifications = pgTable(

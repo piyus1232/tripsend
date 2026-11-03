@@ -87,3 +87,9 @@ export class InvalidExpenseError extends AppError {
     super(message, 400, "EXPENSE_INVALID");
   }
 }
+
+export class InvalidSettlementError extends AppError {
+  constructor(message = "Invalid settlement request") {
+    super(message, 400, "SETTLEMENT_INVALID");
+  }
+}

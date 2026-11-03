@@ -252,3 +252,43 @@ Per the user's explicit choice, only "Added by X" is shown on each expense row t
 ### What's NOT done
 
 Custom split-participant selection and repayment recording — both explicitly cut from this module's scope (see above) and left for their own future modules. No "View history" UI panel yet (backend-ready, not surfaced). No way to restore/undo from the audit trail — it's a read-only record, not a version-control system.
+
+## Module 7: Settlements (Recording Repayments)
+
+Not from the pasted context file either — a direct follow-up ask from the user, picking up exactly where Module 5's spec left off ("recording repayments... Module 6 will need to handle this" — Module 6 ended up being the permissions/audit module instead, so this is that deferred piece, now built). Two decisions confirmed with the user before building: settlements are scoped to "mark a specific suggested transfer as paid" (no freeform payer/recipient/amount form), and either party to a transfer can record it unilaterally (no two-sided confirmation step) — same trust model the rest of this feature already uses.
+
+### Schema
+
+`expense_settlements`: `id`, `expenseGroupId` (fk→expense_groups, cascade), `fromUserId`/`toUserId`/`recordedByUserId` (fk→users, **restrict** each — same reasoning as every other actor/payer field in this feature), `amount` (integer, minor units, `CHECK > 0`), `currency`, `createdAt`. `CHECK (fromUserId != toUserId)` at the DB level, not just the service. No composite FK into `expense_group_members` — same reasoning as `expense_splits`/Module 5: a former member must still be settle-able with, and that table CASCADE-deletes on member removal. Migration fully expressible via Drizzle, no hand-editing.
+
+### Balance formula change
+
+`netBalance` (in `balance.service.ts`) changed from `totalPaid − totalShare` to `totalPaid − totalShare + settlementsSent − settlementsReceived`, computed from two more bounded aggregate queries (sum of `expense_settlements.amount` grouped by `fromUserId`/currency, and by `toUserId`/currency). This is the number that actually matters to a user, and it's what `calculateSuggestedTransfers` now consumes — so a transfer shrinks or disappears entirely once settled. The sum-to-zero invariant still holds (and is still defensively checked): every settlement's amount appears once as someone's `settlementsSent` and once as someone's `settlementsReceived`, equal and opposite, so the adjustment never changes the total.
+
+### Validation (`settlement.service.ts`)
+
+`recordSettlement` never trusts the client's numbers — it re-derives live balances via `getMainGroupBalances` at request time and only accepts the settlement if the payer is genuinely a debtor and the recipient genuinely a creditor for at least the submitted amount, in that currency, right now. This is also what makes partial settlement work for free: recording less than the full suggested amount leaves a smaller remainder, which simply shows up as a smaller suggested transfer on the next balance fetch — no separate partial-amount code path was needed.
+
+Authorization: `recordedByUserId` must be `fromUserId` or `toUserId` (403 otherwise, via `ForbiddenError`) — recording a settlement is a claim about two specific people's money, not a general edit any trip member should be able to make unprompted. Deleting a settlement (undo) is deliberately looser — any current trip member can do it, matching Module 6's broader "any member can fix a mistake" philosophy, since undoing is corrective, not a declaration about money that moved. Both actions still require the requester to be a current member of the trip (`assertCanAccessMainGroup`), and `deleteSettlement` scopes its lookup by `expenseGroupId` as well as the settlement's own id, so a settlement can't be targeted cross-group just by guessing its UUID.
+
+### A real bug caught before it shipped
+
+`clean:test-data` started failing immediately after adding this table — `expense_settlements`' `RESTRICT` FKs blocked deleting test users who'd been party to a settlement, and the script didn't know about the new table (it wasn't reachable via `expenses`' own cascade, since settlements are scoped by `expenseGroupId`, not `expenseId`). Fixed by adding the same scoped, explicit pre-delete the script already does for `expenses` — never by weakening the constraint. Caught and fixed in the same session, not left as a known issue.
+
+### Endpoints
+
+- `POST /expense-groups/:groupId/settlements` — body `{fromUserId, toUserId, amount, currency}`.
+- `GET /expense-groups/:groupId/settlements` — history, newest first, with `from`/`to`/`recordedBy` participant info joined in (not deferred this time, unlike Module 6's audit panel — knowing what's already been settled is core to this feature being useful at all, not an optional extra).
+- `DELETE /expense-groups/:groupId/settlements/:settlementId` — undo.
+
+### Frontend
+
+`BalancesSection` gained a "Mark as paid" action on each suggested-transfer line (confirm dialog, same pattern as every other destructive/consequential action in this app) and a settlement history list underneath. Both the balances and history refetch after recording or undoing a settlement.
+
+### Tests
+
+28 new tests (18 service/integration, 10 route-level contract) covering: full and partial settlement correctly adjusting balances and suggested transfers, two sequential partial settlements fully resolving a debt, either party recording successfully, a bystander rejected with 403, self-settlement rejected, a non-debtor payer or non-creditor recipient rejected, amount-exceeds-owed rejected, unsupported/no-balance currency rejected, non-member rejected with 404, private-group rejected with 400, settling with a former member still working, undo restoring the balance, undo by a non-party member succeeding, cross-group settlement-ID tampering rejected with 404, and settlement history ordering. Full suite: 231/231 passing.
+
+### What's NOT done
+
+Freeform settlement entry (any payer/recipient/amount not tied to a live suggested transfer) and two-sided confirmation — both explicitly decided against for this round, not forgotten. No editing a settlement after the fact (only record or undo/delete entirely).

@@ -12,10 +12,12 @@ export * from "./expense-group-member.model";
 export * from "./expense.model";
 export * from "./expense-split.model";
 export * from "./expense-audit-log.model";
+export * from "./expense-settlement.model";
 
 import { expenseAuditLog } from "./expense-audit-log.model";
 import { expenseGroupMembers } from "./expense-group-member.model";
 import { expenseGroups } from "./expense-group.model";
+import { expenseSettlements } from "./expense-settlement.model";
 import { expenseSplits } from "./expense-split.model";
 import { expenses } from "./expense.model";
 import { mediaExportJobItems } from "./media-export-job-item.model";
@@ -43,4 +45,5 @@ export const schema = {
   expenses,
   expenseSplits,
   expenseAuditLog,
+  expenseSettlements,
 };

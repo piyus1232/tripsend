@@ -1,22 +1,30 @@
 "use client";
 
+import { Button } from "@/components/ui/button";
 import { googleSignInUrl } from "@/lib/api/auth";
 import { setPendingRedirect } from "@/lib/auth/redirect";
 
 export function GoogleSignInButton({ redirectTo }: { redirectTo?: string }) {
   return (
-    <a
-      href={googleSignInUrl()}
-      onClick={() => {
-        if (redirectTo) {
-          setPendingRedirect(redirectTo);
-        }
-      }}
-      className="flex h-11 w-full items-center justify-center gap-3 rounded-lg border border-border bg-card text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+    <Button
+      nativeButton={false}
+      variant="outline"
+      size="lg"
+      className="w-full gap-3"
+      render={
+        <a
+          href={googleSignInUrl()}
+          onClick={() => {
+            if (redirectTo) {
+              setPendingRedirect(redirectTo);
+            }
+          }}
+        />
+      }
     >
       <GoogleLogo className="size-5" />
       Continue with Google
-    </a>
+    </Button>
   );
 }
 

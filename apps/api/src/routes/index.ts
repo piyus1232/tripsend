@@ -8,6 +8,7 @@ import { healthRoutes } from "./health.routes";
 import { inviteRoutes } from "./invite.routes";
 import { mediaRoutes } from "./media.routes";
 import { notificationRoutes } from "./notification.routes";
+import { settlementRoutes } from "./settlement.routes";
 import { tripRoutes } from "./trip.routes";
 
 export const routes = new Elysia()
@@ -20,4 +21,5 @@ export const routes = new Elysia()
   .use(exportRoutes)
   .use(expenseGroupRoutes)
   .use(expenseRoutes)
-  .use(balanceRoutes);
+  .use(balanceRoutes)
+  .use(settlementRoutes);

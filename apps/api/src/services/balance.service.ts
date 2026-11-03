@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, sum } from "drizzle-orm";
 import { db } from "@/db/client";
-import { expenseSplits, expenses, users } from "@/models";
+import { expenseSettlements, expenseSplits, expenses, users } from "@/models";
 import { assertCanAccessMainGroup } from "@/services/expense.service";
 import { listCurrentGroupMemberIds } from "@/services/expense-group.service";
 import { calculateSuggestedTransfers, type SuggestedTransfer } from "@/services/debt-simplification.service";
@@ -12,6 +12,9 @@ export interface MemberBalance {
   email: string;
   totalPaid: number;
   totalShare: number;
+  // Settlement-adjusted — this is the number that actually matters to a
+  // user (what they currently owe/are owed, after recorded repayments), and
+  // it's what suggestedTransfers is derived from.
   netBalance: number;
   // false for someone who paid/owed money while a member but has since left
   // the trip — their historical numbers still count toward the group's
@@ -56,13 +59,33 @@ export async function getMainGroupBalances(
     return [];
   }
 
+  // Settlements only ever exist for a currency that already has expense
+  // activity (recordSettlement validates against live expense-derived
+  // balances), so these never introduce a currency the two queries above
+  // didn't already surface — just two more bounded aggregates.
+  const settlementsSentRows = await db
+    .select({ userId: expenseSettlements.fromUserId, currency: expenseSettlements.currency, total: sum(expenseSettlements.amount) })
+    .from(expenseSettlements)
+    .where(eq(expenseSettlements.expenseGroupId, groupId))
+    .groupBy(expenseSettlements.fromUserId, expenseSettlements.currency);
+
+  const settlementsReceivedRows = await db
+    .select({ userId: expenseSettlements.toUserId, currency: expenseSettlements.currency, total: sum(expenseSettlements.amount) })
+    .from(expenseSettlements)
+    .where(eq(expenseSettlements.expenseGroupId, groupId))
+    .groupBy(expenseSettlements.toUserId, expenseSettlements.currency);
+
   const currentMemberIds = new Set(await listCurrentGroupMemberIds(db, groupId));
 
-  const byCurrency = new Map<string, Map<string, { totalPaid: number; totalShare: number }>>();
+  const byCurrency = new Map<
+    string,
+    Map<string, { totalPaid: number; totalShare: number; settlementsSent: number; settlementsReceived: number }>
+  >();
   function entryFor(currency: string, userId: string) {
     const currencyMap = byCurrency.get(currency) ?? new Map();
     byCurrency.set(currency, currencyMap);
-    const existing = currencyMap.get(userId) ?? { totalPaid: 0, totalShare: 0 };
+    const existing =
+      currencyMap.get(userId) ?? { totalPaid: 0, totalShare: 0, settlementsSent: 0, settlementsReceived: 0 };
     currencyMap.set(userId, existing);
     return existing;
   }
@@ -71,6 +94,12 @@ export async function getMainGroupBalances(
   }
   for (const row of shareRows) {
     entryFor(row.currency, row.userId).totalShare += Number(row.total ?? 0);
+  }
+  for (const row of settlementsSentRows) {
+    entryFor(row.currency, row.userId).settlementsSent += Number(row.total ?? 0);
+  }
+  for (const row of settlementsReceivedRows) {
+    entryFor(row.currency, row.userId).settlementsReceived += Number(row.total ?? 0);
   }
 
   const allUserIds = new Set<string>();
@@ -88,7 +117,8 @@ export async function getMainGroupBalances(
     const members: MemberBalance[] = [];
     let sumCheck = 0;
     for (const [userId, totals] of currencyMap) {
-      const netBalance = totals.totalPaid - totals.totalShare;
+      const netBalance =
+        totals.totalPaid - totals.totalShare + totals.settlementsSent - totals.settlementsReceived;
       sumCheck += netBalance;
       const user = userById.get(userId);
       members.push({
@@ -102,9 +132,12 @@ export async function getMainGroupBalances(
       });
     }
 
-    // Guaranteed to hold by construction (every expense's shares sum exactly
-    // to its amount — see Module 4) — detect and surface rather than return
-    // silently-wrong numbers if it's ever violated by a data problem.
+    // Guaranteed to hold by construction: every expense's shares sum exactly
+    // to its amount (Module 4), and every settlement's amount appears once
+    // as someone's settlementsSent and once as someone's settlementsReceived
+    // (equal and opposite) — so this still sums to zero after the settlement
+    // adjustment above. Detect and surface rather than return silently-wrong
+    // numbers if it's ever violated by a data problem.
     if (sumCheck !== 0) {
       logger.error("Expense balances do not sum to zero for a currency", { groupId, currency, sumCheck });
       throw new Error("Balance calculation produced an inconsistent result");

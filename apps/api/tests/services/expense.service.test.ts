@@ -4,6 +4,7 @@ import { db } from "@/db/client";
 import { expenseGroupMembers, expenseGroups, expenseSplits, expenses, tripMembers } from "@/models";
 import { createExpenseGroup } from "@/services/expense-group.service";
 import { createExpense, deleteExpense, getExpense, listExpenses, updateExpense } from "@/services/expense.service";
+import { listNotifications } from "@/services/notification.service";
 import { createTrip } from "@/services/trip.service";
 import { createTestUser } from "../helpers/test-auth";
 
@@ -878,5 +879,37 @@ describe("expense splitting (Module 4)", () => {
           .values({ expenseId: expense.id, userId: otherUser.id, shareAmount: -1 });
       })(),
     ).rejects.toThrow();
+  });
+});
+
+describe("expense_added notification", () => {
+  it("notifies all other current Main group members, not the actor, with the right payload", async () => {
+    const owner = await createTestUser();
+    const member = await createTestUser();
+    const { trip } = await createTrip(owner.id, "Notify Expense Added Trip");
+    const groupId = await getDefaultGroupId(trip.id);
+    await db.insert(tripMembers).values({ tripId: trip.id, userId: member.id, permissions: "member" });
+    await db.insert(expenseGroupMembers).values({ expenseGroupId: groupId, tripId: trip.id, userId: member.id });
+
+    await createExpense(groupId, owner.id, {
+      description: "Dinner",
+      amount: 1000,
+      currency: "INR",
+      category: "food",
+      paidByUserId: owner.id,
+    });
+
+    const { items: memberNotifications } = await listNotifications(member.id, undefined);
+    const expenseNotification = memberNotifications.find((n) => n.type === "expense_added");
+    expect(expenseNotification).toBeDefined();
+    expect(expenseNotification?.payload).toMatchObject({
+      tripName: trip.name,
+      description: "Dinner",
+      amount: 1000,
+      currency: "INR",
+    });
+
+    const { items: ownerNotifications } = await listNotifications(owner.id, undefined);
+    expect(ownerNotifications.some((n) => n.type === "expense_added")).toBe(false);
   });
 });

@@ -4,7 +4,7 @@ export const instant = false;
 
 export default function NewTripPage() {
   return (
-    <div className="flex flex-1 items-start justify-center pt-8 sm:pt-16">
+    <div className="flex w-full flex-1 items-center justify-center px-4 py-10 sm:px-6">
       <CreateTripForm />
     </div>
   );

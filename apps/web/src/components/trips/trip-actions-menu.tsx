@@ -1,6 +1,6 @@
 "use client";
 
-import { Loader2, LogOut, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Archive, CheckCircle2, ImageIcon, Loader2, LogOut, MoreHorizontal, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -24,18 +24,24 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { ApiError } from "@/lib/api/client";
-import { deleteTrip, leaveTrip, renameTrip } from "@/lib/api/trips";
+import { deleteTrip, leaveTrip, renameTrip, updateTripDetails, type Trip } from "@/lib/api/trips";
 
 export function TripActionsMenu({
   tripId,
   tripName,
   isTripOwner,
   onRenamed,
+  onChangeCover,
+  onStatusChanged,
+  status,
 }: {
   tripId: string;
   tripName: string;
   isTripOwner: boolean;
   onRenamed: (name: string) => void;
+  onChangeCover: () => void;
+  onStatusChanged: (status: Trip["status"]) => void;
+  status: Trip["status"];
 }) {
   const router = useRouter();
   const [renameOpen, setRenameOpen] = useState(false);
@@ -91,12 +97,22 @@ export function TripActionsMenu({
     }
   }
 
+  async function changeStatus(next: Trip["status"]) {
+    try {
+      const updated = await updateTripDetails(tripId, { status: next });
+      onStatusChanged(updated.status);
+      toast.success(next === "active" ? "Trip reopened" : next === "completed" ? "Trip completed" : "Trip archived");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Couldn't update trip status");
+    }
+  }
+
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <Button type="button" variant="outline" size="icon" aria-label="Trip actions">
+            <Button type="button" variant="outline" size="icon" aria-label="Trip actions" title="Trip actions">
               <MoreHorizontal />
             </Button>
           }
@@ -104,6 +120,10 @@ export function TripActionsMenu({
         <DropdownMenuContent align="end">
           {isTripOwner ? (
             <>
+              <DropdownMenuItem onClick={onChangeCover}>
+                <ImageIcon />
+                Change cover
+              </DropdownMenuItem>
               <DropdownMenuItem
                 onClick={() => {
                   setNameInput(tripName);
@@ -113,6 +133,14 @@ export function TripActionsMenu({
                 <Pencil />
                 Rename trip
               </DropdownMenuItem>
+              {status === "active" ? (
+                <>
+                  <DropdownMenuItem onClick={() => void changeStatus("completed")}><CheckCircle2 />Complete trip</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void changeStatus("archived")}><Archive />Archive trip</DropdownMenuItem>
+                </>
+              ) : (
+                <DropdownMenuItem onClick={() => void changeStatus("active")}><RotateCcw />Reopen trip</DropdownMenuItem>
+              )}
               <DropdownMenuItem variant="destructive" onClick={() => setDeleteOpen(true)}>
                 <Trash2 />
                 Delete trip

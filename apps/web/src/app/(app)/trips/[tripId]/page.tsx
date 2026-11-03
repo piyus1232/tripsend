@@ -1,12 +1,7 @@
-import { TripDetail } from "@/components/trips/trip-detail";
+import { TripOverview } from "@/components/trips/trip-overview";
 
 export const instant = false;
 
-export default async function TripDetailPage({
-  params,
-}: {
-  params: Promise<{ tripId: string }>;
-}) {
-  const { tripId } = await params;
-  return <TripDetail tripId={tripId} />;
+export default function TripDetailPage() {
+  return <TripOverview />;
 }

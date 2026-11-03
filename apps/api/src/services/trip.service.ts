@@ -1,14 +1,18 @@
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { and, asc, count, desc, eq, inArray, isNull, sum } from "drizzle-orm";
 import { db } from "@/db/client";
-import { expenseGroupMembers, tripMembers, trips, users } from "@/models";
+import { expenseGroupMembers, expenseGroups, expenses, tripMedia, tripMembers, trips, users } from "@/models";
 import { ensureDefaultGroup } from "@/services/expense-group.service";
 import { deleteAllMediaObjectsForTrip } from "@/services/media.service";
 import { createNotifications, notificationRecipients } from "@/services/notification.service";
 import { publishNotification } from "@/services/realtime.service";
+import { R2_BUCKET, r2 } from "@/storage/client";
+import { PRESIGNED_VIEW_URL_EXPIRY_SECONDS } from "@/types";
 import type { CreateTripResult, TripDetail, TripMemberRow, TripRow } from "@/types";
 import { ForbiddenError, InvalidTripError, NotFoundError } from "@/utils/errors";
 
-async function getDisplayName(userId: string): Promise<string> {
+export async function getDisplayName(userId: string): Promise<string> {
   const [row] = await db
     .select({ name: users.name, email: users.email })
     .from(users)
@@ -19,6 +23,30 @@ async function getDisplayName(userId: string): Promise<string> {
 
 const MAX_TRIP_NAME_LENGTH = 100;
 
+export interface TripDetailsInput {
+  destination?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  currency?: string;
+  coverGradient?: string;
+  coverMediaId?: string | null;
+  status?: "active" | "completed" | "archived";
+}
+
+const COVER_GRADIENTS = new Set(["teal", "ocean", "sunset", "slate"]);
+
+function validateTripDetails(input: TripDetailsInput) {
+  if (input.startDate && input.endDate && input.endDate < input.startDate) {
+    throw new InvalidTripError("End date must be after start date");
+  }
+  if (input.coverGradient && !COVER_GRADIENTS.has(input.coverGradient)) {
+    throw new InvalidTripError("Invalid cover gradient");
+  }
+  if (input.currency && !/^[A-Z]{3}$/.test(input.currency)) {
+    throw new InvalidTripError("Invalid currency");
+  }
+}
+
 function normalizeTripName(rawName: string): string {
   const trimmed = rawName.trim().replace(/\s+/g, " ");
   return trimmed.slice(0, MAX_TRIP_NAME_LENGTH);
@@ -27,13 +55,23 @@ function normalizeTripName(rawName: string): string {
 export async function createTrip(
   creatorUserId: string,
   rawName: string,
+  details: TripDetailsInput = {},
 ): Promise<CreateTripResult> {
   const name = normalizeTripName(rawName);
+  validateTripDetails(details);
 
   return db.transaction(async (tx) => {
     const [trip] = await tx
       .insert(trips)
-      .values({ name, createdByUserId: creatorUserId })
+      .values({
+        name,
+        createdByUserId: creatorUserId,
+        destination: details.destination?.trim() || null,
+        startDate: details.startDate || null,
+        endDate: details.endDate || null,
+        currency: details.currency ?? "INR",
+        coverGradient: details.coverGradient ?? "teal",
+      })
       .returning();
 
     if (!trip) {
@@ -93,7 +131,7 @@ export async function getTripById(tripId: string, requesterId: string): Promise<
 
 export async function listTripsForUser(
   userId: string,
-): Promise<Array<TripRow & { memberCount: number }>> {
+): Promise<Array<TripRow & { memberCount: number; spending: Array<{ currency: string; amount: number }>; coverUrl: string | null }>> {
   const userTrips = await db
     .select({ trip: trips })
     .from(tripMembers)
@@ -106,17 +144,48 @@ export async function listTripsForUser(
   }
 
   const tripIds = userTrips.map((row) => row.trip.id);
-  const counts = await db
-    .select({ tripId: tripMembers.tripId, count: count() })
-    .from(tripMembers)
-    .where(inArray(tripMembers.tripId, tripIds))
-    .groupBy(tripMembers.tripId);
+  const coverIds = userTrips.map((row) => row.trip.coverMediaId).filter((id): id is string => Boolean(id));
+  const [counts, spendingRows, covers] = await Promise.all([
+    db.select({ tripId: tripMembers.tripId, count: count() })
+      .from(tripMembers)
+      .where(inArray(tripMembers.tripId, tripIds))
+      .groupBy(tripMembers.tripId),
+    db.select({ tripId: expenseGroups.tripId, currency: expenses.currency, amount: sum(expenses.amount) })
+      .from(expenses)
+      .innerJoin(expenseGroups, eq(expenses.expenseGroupId, expenseGroups.id))
+      .where(and(inArray(expenseGroups.tripId, tripIds), isNull(expenses.deletedAt)))
+      .groupBy(expenseGroups.tripId, expenses.currency),
+    coverIds.length === 0 ? Promise.resolve([]) : db
+      .select({ id: tripMedia.id, objectKey: tripMedia.objectKey, mimeType: tripMedia.mimeType })
+      .from(tripMedia)
+      .where(and(inArray(tripMedia.id, coverIds), eq(tripMedia.status, "uploaded"))),
+  ]);
 
   const countByTripId = new Map(counts.map((row) => [row.tripId, row.count]));
+  const spendingByTripId = new Map<string, Array<{ currency: string; amount: number }>>();
+  for (const row of spendingRows) {
+    const spending = spendingByTripId.get(row.tripId) ?? [];
+    spending.push({ currency: row.currency, amount: Number(row.amount ?? 0) });
+    spendingByTripId.set(row.tripId, spending);
+  }
+  const coverUrls = new Map(await Promise.all(covers
+    .filter((cover) => cover.mimeType.startsWith("image/"))
+    .map(async (cover): Promise<[string, string | null]> => {
+      try {
+        const url = await getSignedUrl(r2, new GetObjectCommand({ Bucket: R2_BUCKET, Key: cover.objectKey }), {
+          expiresIn: PRESIGNED_VIEW_URL_EXPIRY_SECONDS,
+        });
+        return [cover.id, url];
+      } catch {
+        return [cover.id, null];
+      }
+    })));
 
   return userTrips.map((row) => ({
     ...row.trip,
     memberCount: countByTripId.get(row.trip.id) ?? 0,
+    spending: spendingByTripId.get(row.trip.id) ?? [],
+    coverUrl: row.trip.coverMediaId ? coverUrls.get(row.trip.coverMediaId) ?? null : null,
   }));
 }
 
@@ -163,6 +232,42 @@ export async function renameTrip(
     throw new NotFoundError("Trip not found");
   }
 
+  return updated;
+}
+
+export async function updateTripDetails(
+  tripId: string,
+  requesterId: string,
+  details: TripDetailsInput,
+): Promise<TripRow> {
+  await requireOwnership(tripId, requesterId);
+  const [current] = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+  if (!current) throw new NotFoundError("Trip not found");
+  validateTripDetails({
+    ...details,
+    startDate: details.startDate === undefined ? current.startDate : details.startDate,
+    endDate: details.endDate === undefined ? current.endDate : details.endDate,
+  });
+  if (details.coverMediaId) {
+    const [cover] = await db
+      .select({ id: tripMedia.id, mimeType: tripMedia.mimeType })
+      .from(tripMedia)
+      .where(and(eq(tripMedia.id, details.coverMediaId), eq(tripMedia.tripId, tripId), eq(tripMedia.status, "uploaded")))
+      .limit(1);
+    if (!cover || !cover.mimeType.startsWith("image/")) {
+      throw new InvalidTripError("Cover image must be an uploaded trip photo");
+    }
+  }
+  const [updated] = await db
+    .update(trips)
+    .set({
+      ...details,
+      destination: details.destination === undefined ? undefined : details.destination?.trim() || null,
+      updatedAt: new Date(),
+    })
+    .where(eq(trips.id, tripId))
+    .returning();
+  if (!updated) throw new NotFoundError("Trip not found");
   return updated;
 }
 

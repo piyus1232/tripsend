@@ -7,7 +7,9 @@ export type NotificationType =
   | "trip_member_left"
   | "trip_member_removed"
   | "trip_deleted"
-  | "trip_media_uploaded";
+  | "trip_media_uploaded"
+  | "expense_added"
+  | "expense_settled";
 
 export interface NotificationPayload {
   tripName?: string;
@@ -15,6 +17,11 @@ export interface NotificationPayload {
   targetDisplayName?: string;
   mediaCount?: number;
   mediaKind?: "photo" | "video" | "mixed";
+  description?: string;
+  amount?: number;
+  currency?: string;
+  fromDisplayName?: string;
+  toDisplayName?: string;
 }
 
 export interface Notification {

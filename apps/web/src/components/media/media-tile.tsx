@@ -1,9 +1,14 @@
 "use client";
 
 import { Check, Download, Heart, Play, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useVideoDuration } from "@/components/media/use-video-duration";
 import type { TripMedia } from "@/lib/api/media";
+import type { TripMemberWithUser } from "@/lib/api/trips";
 import { formatDuration } from "@/lib/format";
+import { initialsFor } from "@/lib/initials";
 import { cn } from "@/lib/utils";
 
 export function MediaTile({
@@ -18,6 +23,7 @@ export function MediaTile({
   onToggleSelect,
   onOpen,
   className,
+  uploader,
 }: {
   item: TripMedia;
   canDelete?: boolean;
@@ -30,9 +36,12 @@ export function MediaTile({
   onToggleSelect?: (id: string) => void;
   onOpen?: (id: string) => void;
   className?: string;
+  uploader?: TripMemberWithUser;
 }) {
   const isVideo = item.mimeType.startsWith("video/");
   const duration = useVideoDuration(isVideo ? item.url : "");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
 
   function handleTileClick() {
     if (selectionMode) {
@@ -48,27 +57,30 @@ export function MediaTile({
       tabIndex={0}
       onClick={handleTileClick}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           handleTileClick();
         }
       }}
       className={cn(
-        "group/tile relative aspect-square shrink-0 cursor-pointer overflow-hidden rounded-lg bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group/tile relative aspect-square shrink-0 cursor-pointer overflow-hidden rounded-xl bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected && "ring-2 ring-primary",
         selectionMode && !canDelete && "cursor-default opacity-50",
         className,
       )}
     >
+      {loadedUrl !== item.url && <div className="absolute inset-0 animate-pulse bg-muted" aria-hidden="true" />}
       {isVideo ? (
-        <video src={item.url} muted playsInline preload="metadata" className="block size-full object-cover" />
+        <video src={item.url} muted playsInline preload="metadata" onLoadedMetadata={() => setLoadedUrl(item.url)} className={cn("block size-full object-cover transition-opacity duration-150", loadedUrl === item.url ? "opacity-100" : "opacity-0")} />
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- remote R2 presigned URLs, not a static/known domain for next/image
         <img
           src={item.url}
           alt={item.originalFilename}
           loading="lazy"
-          className="block size-full object-cover"
+          onLoad={() => setLoadedUrl(item.url)}
+          className={cn("block size-full object-cover transition-opacity duration-150", loadedUrl === item.url ? "opacity-100" : "opacity-0")}
         />
       )}
 
@@ -78,7 +90,7 @@ export function MediaTile({
             <Play className="size-3 fill-white text-white" />
           </span>
           {duration !== null && (
-            <span className="rounded bg-black/60 px-1.5 py-0.5 text-[11px] font-medium text-white">
+            <span className="rounded bg-black/60 px-1.5 py-0.5 text-xs font-medium text-white">
               {formatDuration(duration)}
             </span>
           )}
@@ -87,6 +99,20 @@ export function MediaTile({
 
       {selected && (
         <div className="pointer-events-none absolute inset-0 bg-primary/20" aria-hidden="true" />
+      )}
+
+      {!selectionMode && (
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/20 opacity-0 transition-opacity duration-150 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100">
+          {uploader && (
+            <div className="absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] items-center gap-2 text-xs font-medium text-white">
+              <Avatar className="size-6 border border-white/40">
+                <AvatarImage src={uploader.avatarUrl ?? undefined} alt="" />
+                <AvatarFallback className="bg-white/20 text-[10px] text-white">{initialsFor(uploader.name, uploader.email)}</AvatarFallback>
+              </Avatar>
+              <span className="truncate">{uploader.name ?? uploader.email}</span>
+            </div>
+          )}
+        </div>
       )}
 
       {selectionMode ? (
@@ -105,17 +131,18 @@ export function MediaTile({
           <button
             type="button"
             aria-label={item.isFavorited ? "Remove from favorites" : "Add to favorites"}
+            title={item.isFavorited ? "Remove from favorites" : "Add to favorites"}
             onClick={(e) => {
               e.stopPropagation();
               onToggleFavorite?.(item.id);
             }}
             className={cn(
               "absolute top-1.5 left-1.5 flex size-7 items-center justify-center rounded-md bg-background/80 text-foreground backdrop-blur-sm transition-opacity hover:bg-background",
-              item.isFavorited ? "opacity-100" : "opacity-0 group-hover/tile:opacity-100",
+              item.isFavorited ? "opacity-100" : "opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100",
             )}
           >
             <Heart
-              className={cn("size-3.5", item.isFavorited && "fill-rose-500 text-rose-500")}
+              className={cn("size-3.5", item.isFavorited && "fill-[var(--favorite-foreground)] text-[var(--favorite-foreground)]")}
             />
           </button>
         )
@@ -127,11 +154,12 @@ export function MediaTile({
             <button
               type="button"
               aria-label={`Download ${item.originalFilename}`}
+              title={`Download ${item.originalFilename}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onDownload(item.id);
               }}
-              className="flex size-7 items-center justify-center rounded-md bg-background/80 text-foreground opacity-0 backdrop-blur-sm transition-opacity group-hover/tile:opacity-100 hover:bg-background"
+              className="flex size-7 items-center justify-center rounded-md bg-background/80 text-foreground opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 hover:bg-background focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Download className="size-3.5" />
             </button>
@@ -140,17 +168,30 @@ export function MediaTile({
             <button
               type="button"
               aria-label={`Delete ${item.originalFilename}`}
+              title={`Delete ${item.originalFilename}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onDelete?.(item.id);
+                setDeleteOpen(true);
               }}
-              className="flex size-7 items-center justify-center rounded-md bg-background/80 text-foreground opacity-0 backdrop-blur-sm transition-opacity group-hover/tile:opacity-100 hover:bg-destructive/90 hover:text-destructive-foreground"
+              className="flex size-7 items-center justify-center rounded-md bg-background/80 text-foreground opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 hover:bg-destructive/90 hover:text-destructive-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Trash2 className="size-3.5" />
             </button>
           )}
         </div>
       )}
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this file?</AlertDialogTitle>
+            <AlertDialogDescription>{item.originalFilename} will be removed from the trip for everyone. This cannot be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => onDelete?.(item.id)}>Delete file</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

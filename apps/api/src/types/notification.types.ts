@@ -8,6 +8,11 @@ export interface NotificationPayload {
   targetDisplayName?: string;
   mediaCount?: number;
   mediaKind?: "photo" | "video" | "mixed";
+  description?: string;
+  amount?: number;
+  currency?: string;
+  fromDisplayName?: string;
+  toDisplayName?: string;
 }
 
 export interface CreateNotificationsInput {
