@@ -27,7 +27,11 @@ export const errorHandler = new Elysia({ name: "error-handler" }).onError(
       return fail("Not found", "NOT_FOUND");
     }
 
-    logger.error("Unhandled error", { code, message });
+    logger.error("Unhandled error", {
+      code,
+      message,
+      stack: error instanceof Error ? error.stack : undefined,
+    });
     set.status = 500;
     return fail("Internal server error", "INTERNAL");
   },

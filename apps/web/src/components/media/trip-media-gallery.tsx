@@ -7,7 +7,6 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { MediaTile } from "@/components/media/media-tile";
 import type { TripMedia } from "@/lib/api/media";
 import type { TripMemberWithUser } from "@/lib/api/trips";
-import { set } from "zod";
 
 function groupByDay(media: TripMedia[]): Array<[string, TripMedia[]]> {
   const groups = new Map<string, TripMedia[]>();

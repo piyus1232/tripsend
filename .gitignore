@@ -8,3 +8,6 @@ build/
 *.log
 .DS_Store
 .turbo/
+
+# production env lives only on the deploy box
+.env.production

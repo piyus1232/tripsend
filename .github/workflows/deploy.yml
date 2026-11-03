@@ -1,0 +1,119 @@
+name: Deploy
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      run_migrations:
+        description: "Apply pending Drizzle migrations after deploying"
+        type: boolean
+        default: false
+
+# One deploy at a time. Two concurrent rsyncs into the same directory would
+# interleave files and leave a half-written bundle serving traffic.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      # The build happens HERE, on a 16GB runner. The Lightsail box has 512MB
+      # and cannot run `next build` at all.
+      #
+      # NEXT_PUBLIC_API_URL is relative on purpose: it is inlined into the
+      # client bundle at build time, and "/api" keeps the bundle portable
+      # across hostnames. Safe because every consumer is client-side.
+      - name: Build web
+        env:
+          NEXT_PUBLIC_API_URL: /api
+        run: bun run --filter @tripsend/web build
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Ship web bundle
+        env:
+          TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+        run: |
+          RSH="ssh -i ~/.ssh/deploy_key"
+          # Next's standalone output deliberately omits static assets and
+          # public/; both have to be placed next to server.js by hand.
+          rsync -az --delete --rsh="$RSH" apps/web/.next/standalone/ "$TARGET:/opt/tripsend/web/"
+          rsync -az --delete --rsh="$RSH" apps/web/.next/static/     "$TARGET:/opt/tripsend/web/apps/web/.next/static/"
+          rsync -az --delete --rsh="$RSH" apps/web/public/           "$TARGET:/opt/tripsend/web/apps/web/public/"
+
+      - name: Ship api source
+        env:
+          TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+        run: |
+          RSH="ssh -i ~/.ssh/deploy_key"
+          # --exclude .env: production secrets live only on the box and must
+          # survive every deploy.
+          rsync -az --delete --rsh="$RSH" \
+            --exclude node_modules --exclude .env --exclude dist \
+            --exclude tests --exclude docker-compose.yml \
+            --relative \
+            package.json bun.lock tsconfig.base.json apps/api \
+            "$TARGET:/opt/tripsend/api/"
+
+      - name: Install api deps and record version
+        env:
+          TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$TARGET" "
+            set -e
+            cd /opt/tripsend/api && /usr/local/bin/bun install --frozen-lockfile
+            printf '%s\n' '${{ github.sha }}' > /opt/tripsend/DEPLOYED_SHA
+          "
+
+      # Migrations are opt-in, never automatic on push. Running 15 migrations
+      # unattended on every merge is how a bad deploy becomes data loss.
+      - name: Run migrations
+        if: inputs.run_migrations
+        env:
+          TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$TARGET" \
+            "cd /opt/tripsend/api/apps/api && /usr/local/bin/bun run db:migrate"
+
+      - name: Reload
+        env:
+          TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$TARGET" \
+            "pm2 reload /opt/tripsend/ecosystem.config.cjs --update-env && pm2 save --force && pm2 list"
+
+      - name: Smoke test
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+        run: |
+          sleep 8
+          code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$APP_URL/")
+          echo "GET $APP_URL/ -> $code"
+          [ "$code" = "200" ] || exit 1
+          health=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$APP_URL/api/health")
+          echo "GET $APP_URL/api/health -> $health"
+          [ "$health" = "200" ] || exit 1
