@@ -1401,3 +1401,865 @@ Done means: balances reconcile exactly per currency, suggested transfers settle 
 ## 13. Implementation Notes
 
 After completing Module 5, save implementation notes under the project's features/ folder, following existing documentation conventions.
+
+
+Note- Module 6,7 i have done in chat only so ignore that.
+
+# Module 8 — Private Expense Groups & Isolated Financial Calculations
+
+## 1. Goal & Scope
+
+Extend TripSend's existing expense system to support multiple persistent Private Expense Groups inside the same trip/Main Expense Group. Each Private Expense Group must have its own members, expenses, balances, debt simplification, and settlement history.
+
+The existing Main Expense Group continues to work exactly as it does today. Private Expense Groups must remain financially isolated from the Main Group and from every other Private Expense Group.
+
+Reuse the existing expense, split, balance, debt-simplification, and settlement infrastructure wherever practical. Do not create a duplicate expense-management system.
+
+In scope: schema + migrations, Private Expense Group membership, scope-aware expense operations, isolated balances and debt simplification, scope-aware settlements and undo, backend authorization, frontend UX/UI, and comprehensive tests.
+
+Out of scope: unrelated trip features, currency conversion, advanced split modes, recurring expenses, receipt uploads, notifications, and unrelated refactors.
+
+Stack: Bun, Elysia, Drizzle ORM, PostgreSQL. Follow existing frontend and project conventions.
+
+## 2. Phase 1 — Inspect the Existing Architecture
+
+Before writing code, review and summarize:
+
+- Module 1's expense_groups and expense_group_members schema, default-group behavior, membership lifecycle, and authorization helpers.
+
+- Modules 2–4 expense and split schemas, create/list/get/edit/delete flows, soft-delete behavior, and historical split snapshots.
+
+- Module 5 balance calculation and debt-simplification services, including currency handling and sign conventions.
+
+- The completed settlement implementation: expense_settlements schema, settlement validation, record/list/undo behavior, authorization rules, and how settlements affect net balances.
+
+- Current trip membership and expense-group membership lifecycle behavior.
+
+- Existing route/controller/service/repository layering, validation, error handling, response conventions, and API client patterns.
+
+- Existing frontend trip navigation, expense pages, balance pages, settlement history, dialogs, components, design tokens, and responsive behavior.
+
+- Drizzle schema/migration workflow, test runner, DB fixtures, integration-test strategy, and existing test commands.
+
+Reuse existing utilities and conventions. Do not duplicate authorization, split, balance, or settlement logic. Do not assume the current schema matches the conceptual design below; adapt it after inspecting the repository.
+
+Before implementation, provide a brief architecture summary, proposed schema/API changes, migration risks, and a staged implementation plan.
+
+## 3. Product Model & Terminology
+
+### 3.1 Main Expense Group
+
+- The existing default/Main Expense Group represents the whole trip.
+
+- Existing Main Group expenses, splits, balances, debt simplification, and settlements must continue working exactly as they do today.
+
+- Main Group expenses follow the existing Main Group membership and split rules.
+
+- Existing data must remain valid and must not be silently reclassified.
+
+### 3.2 Private Expense Groups
+
+A Private Expense Group is a persistent subgroup inside the same trip/Main Expense Group.
+
+Examples: Roommates, Bike Trip, Shopping Team.
+
+Each Private Expense Group has:
+
+- A user-defined name.
+
+- A parent Main Expense Group / trip.
+
+- A creator.
+
+- Its own member list, selected from eligible members of the parent trip.
+
+- Its own expenses and persisted expense splits.
+
+- Its own balances and debt-simplification results.
+
+- Its own settlement history.
+
+A trip may contain multiple Private Expense Groups. A user may belong to multiple Private Expense Groups at the same time.
+
+Private Expense Groups are not separate trips and must not duplicate trip-level expense infrastructure.
+
+### 3.3 Financial scope
+
+Every expense and every settlement must belong to exactly one financial scope:
+
+- The existing Main Expense Group; or
+
+- One specific Private Expense Group.
+
+An expense or settlement must never belong to multiple scopes simultaneously. A Private Group's calculations must never include Main Group or another Private Group's records.
+
+### 3.4 Expense splitting behavior
+
+For the initial implementation, a Private Expense Group expense is split equally among the eligible members of that Private Expense Group, using the existing deterministic integer-minor-unit split logic.
+
+Do not add per-expense subset selection or custom split modes in this module unless they already exist and can be reused without expanding scope. The selected members of a Private Expense Group define the participants for that group's expenses.
+
+## 4. Database Design
+
+Inspect the current schema and migrations first. The following is the intended conceptual model; adapt field names, IDs, timestamps, relations, and constraints to repository conventions. Do not duplicate existing tables or columns unnecessarily.
+
+### 4.1 private_expense_groups
+
+Create a table for persistent Private Expense Groups if no equivalent structure already exists.
+
+Suggested fields:
+
+| Column | Type | Notes |
+
+|---|---|---|
+
+| id | UUID/serial | Primary key; follow project convention |
+
+| expenseGroupId | FK → existing expense_groups.id | NOT NULL; parent Main Expense Group |
+
+| name | text/varchar | NOT NULL; trimmed, 1–100 characters |
+
+| createdByUserId | FK → users | NOT NULL; derived from authenticated user |
+
+| createdAt, updatedAt | timestamp | Follow existing conventions |
+
+| lifecycle fields | existing convention | Add only if required by current deletion/archive behavior |
+
+Constraints and indexes:
+
+- Every Private Expense Group belongs to exactly one existing Main Expense Group.
+
+- Validate that the creator is a current member of the parent trip/Main Expense Group at creation time.
+
+- Add indexes for parent group and creator as appropriate.
+
+- Prevent duplicate membership rows in the member table.
+
+- Define deletion/archive behavior deliberately. Do not cascade-delete financial history without an explicit product rule.
+
+### 4.2 private_expense_group_members
+
+Create a membership table if no equivalent structure exists.
+
+Suggested fields:
+
+| Column | Type | Notes |
+
+|---|---|---|
+
+| privateExpenseGroupId | FK → private_expense_groups.id | NOT NULL |
+
+| userId | FK → users.id | NOT NULL |
+
+| joinedAt | timestamp | NOT NULL, default now |
+
+| status/lifecycle fields | project convention | Only if needed by existing membership patterns |
+
+Constraints and indexes:
+
+- Unique (privateExpenseGroupId, userId).
+
+- A user can be added only if they are an eligible current member of the parent trip/Main Expense Group.
+
+- Add indexes that support membership checks and listing Private Groups for a user.
+
+- Where practical, use composite foreign keys/constraints to prevent a membership row from associating a user with a Private Expense Group in a different trip. Otherwise enforce the same invariant in the service and explain the database limitation.
+
+- Do not invent a parallel trip-membership concept. Reuse the existing trip membership table and Module 1 authorization rules.
+
+### 4.3 Existing expenses table
+
+Reuse the existing expenses table. Do not create a separate private_expenses table.
+
+Add a scope discriminator and private-group reference only if the existing schema does not already represent the relationship. Conceptually:
+
+- scope: GROUP or PRIVATE.
+
+- privateExpenseGroupId: nullable FK → private_expense_groups.id.
+
+Required invariants:
+
+- GROUP expenses have privateExpenseGroupId = NULL and belong to the existing Main Expense Group identified by expenseGroupId.
+
+- PRIVATE expenses reference exactly one valid privateExpenseGroupId.
+
+- The referenced Private Expense Group must belong to the same parent Main Expense Group as the expense.
+
+- An expense cannot simultaneously belong to Main Group and Private Group scope.
+
+- Existing expenses must remain Main Group expenses after migration.
+
+- Preserve existing amount, currency, payer, creator, description, category, timestamp, and soft-delete behavior.
+
+Use database constraints where supported, plus service-level validation. Do not rely only on frontend validation.
+
+### 4.4 Existing expense_splits table
+
+Reuse the existing expense_splits table. Do not create a duplicate private split table.
+
+- Main Group expenses continue creating splits according to existing Main Group rules.
+
+- Private Group expenses create splits only for eligible members of that exact Private Expense Group at expense creation time.
+
+- A user who is not a member of that Private Expense Group must not receive a split for its expenses.
+
+- Persist historical participant/share snapshots exactly as the existing system does.
+
+- Later membership changes must not silently rewrite historical splits.
+
+- Continue using integer minor currency units and the existing deterministic remainder distribution logic.
+
+- On amount edits, recalculate shares for the same stored participant snapshot, following the existing expense-edit behavior.
+
+### 4.5 Existing expense_settlements table
+
+Inspect the completed settlement implementation before changing it. Reuse the existing settlement table and service.
+
+Every settlement must identify the exact financial scope it settles:
+
+- Main Group; or
+
+- One specific Private Expense Group.
+
+Conceptually add a scope discriminator and nullable privateExpenseGroupId, or use a more explicit balance-scope reference if that better fits the current schema.
+
+Required invariants:
+
+- A Main Group settlement has no Private Expense Group reference.
+
+- A Private Group settlement references exactly one Private Expense Group belonging to the same parent Main Expense Group.
+
+- A settlement in Private Group A must never reduce balances in Private Group B or the Main Group.
+
+- Preserve existing payer/recipient validation, partial settlement behavior, recorded-by authorization, history, and undo semantics unless a security issue requires a documented correction.
+
+- Do not infer settlement scope from payer/recipient IDs alone; the same users may share multiple scopes.
+
+### 4.6 Migration and backfill
+
+- Use the repository's Drizzle migration workflow.
+
+- Existing expenses and expense_splits must remain Main Group scoped after migration.
+
+- Existing settlements must remain Main Group scoped after migration.
+
+- Backfill existing records explicitly and safely; do not assume a new nullable column automatically guarantees correct semantics.
+
+- Preserve existing records and historical split snapshots.
+
+- Add appropriate foreign keys, indexes, unique constraints, and scope consistency checks.
+
+- Make the migration safe for a database containing real trip, expense, split, and settlement data.
+
+- Keep TypeScript schema definitions and migration SQL in sync.
+
+- Do not use drizzle-kit push as a substitute for the production migration workflow.
+
+## 5. Private Group Membership & Lifecycle
+
+- Only current members of the parent trip/Main Expense Group can be added to a Private Expense Group.
+
+- The creator must be a member of the parent trip and must be included in the Private Expense Group's member list.
+
+- Only authorized users may create a Private Expense Group or manage its membership. Follow the existing product's ownership/management conventions; document the exact permission model before implementation.
+
+- A user may belong to multiple Private Expense Groups in the same trip.
+
+- Removing a user from one Private Expense Group must not remove them from other Private Expense Groups or the Main Group.
+
+- Removing a user from the parent trip must immediately revoke access to every Private Expense Group in that trip, regardless of stale private membership rows.
+
+- Clean up private membership rows on parent-trip removal in the same transaction where practical, but authorization must remain correct even if cleanup is missed.
+
+- Re-adding a user to the trip must not silently restore previous Private Expense Group memberships. They must be explicitly added again.
+
+- Removing a Private Expense Group member must not delete or rewrite their historical splits, balances, or settlement records.
+
+- Define how former members' historical obligations are represented and settled, following existing historical-data behavior.
+
+- Do not silently transfer group ownership or delete financial history.
+
+## 6. Scope-Aware Expense Operations
+
+### 6.1 Create expense
+
+Reuse the existing expense creation service and route patterns, adding explicit scope resolution.
+
+For Main Group expenses:
+
+- Preserve current behavior exactly.
+
+- Resolve current Main Group members and create splits using the existing Main Group logic.
+
+For Private Group expenses:
+
+- Resolve the Private Expense Group from the authorized route/resource context.
+
+- Verify the requester can access the parent trip and is authorized to create expenses in that Private Expense Group.
+
+- Resolve the current eligible members of that exact Private Expense Group on the server.
+
+- Create the expense and all split rows in one transaction.
+
+- Do not accept client-supplied split amounts or participant IDs as authoritative.
+
+- Verify payer eligibility according to the existing payer rules and ensure the payer is a valid participant if the current split rules require it.
+
+- Derive creator identity from authenticated context.
+
+- Reject cross-trip, cross-group, mismatched-scope, and tampered IDs.
+6.2 List/get expenses
+- Main Group expense endpoints must return only Main Group expenses.
+
+- Private Group expense endpoints must return only expenses belonging to the requested Private Expense Group.
+
+- Every private read must verify current parent-trip membership and Private Expense Group membership.
+
+- A non-member must not learn private expense descriptions, amounts, payer details, participants, or settlement information.
+
+- Preserve soft-delete filtering and stable pagination.
+
+- Avoid N+1 queries and select only required fields.
+6.3 Edit/delete expenses
+- Reuse existing creator-only edit/delete authorization and soft-delete behavior unless current product rules explicitly differ.
+
+- An expense must be edited or deleted only within its actual persisted scope.
+
+- Changing amount recalculates shares for the same stored participant snapshot, atomically.
+
+- Editing description/category/date must not change participants or shares.
+
+- Do not allow an expense to be moved from Main Group to a Private Group, or between Private Groups, through an ordinary edit request. Treat moving financial records as out of scope unless a separately designed migration workflow is approved.
+
+- Deleted expenses must be excluded from normal expense, split, balance, and settlement calculations according to existing behavior.
+
+## 7. Independent Balance & Debt-Simplification Calculations
+
+### 7.1 Separate financial scopes
+
+Calculate balances independently for:
+
+- Main Group: only Main Group expenses, their persisted splits, and Main Group settlements.
+
+- Private Group A: only expenses, splits, and settlements belonging to Private Group A.
+
+- Private Group B: only expenses, splits, and settlements belonging to Private Group B.
+
+- Any additional Private Expense Group: only records belonging to that exact group.
+
+Never aggregate all trip expenses and attempt to infer private balances from a combined result.
+
+### 7.2 Net balance
+
+Reuse the existing calculation convention and sign direction. Conceptually:
+
+netBalance = totalPaid - totalShare + settlementsSent - settlementsReceived
+
+For a requested scope, include only:
+
+- Paid amounts from active expenses in that exact scope.
+
+- Persisted splits belonging to those same expenses.
+
+- Settlements explicitly belonging to that exact scope.
+
+Use integer minor units throughout. Keep currencies separate exactly as the existing Module 5 implementation does.
+
+### 7.3 Debt simplification
+
+Reuse the existing debt-simplification algorithm, but run it independently for each scope.
+
+- Main Group suggestions use only Main Group balances.
+
+- Private Group A suggestions use only A balances.
+
+- Private Group B suggestions use only B balances.
+
+- Never create a suggested transfer between users based on balances from different scopes.
+
+- Preserve deterministic ordering, integer amounts, and existing algorithm guarantees.
+
+### 7.4 Shared calculation service
+
+Prefer one reusable calculation engine with an explicit scope identity instead of duplicating balance/debt algorithms.
+
+Conceptual type:
+
+type BalanceScope =
+
+  | { type: "GROUP"; expenseGroupId: string }
+
+  | {
+
+      type: "PRIVATE";
+
+      expenseGroupId: string;
+
+      privateExpenseGroupId: string;
+
+    };
+
+
+
+calculateBalances(scope: BalanceScope);
+
+Adapt this to existing service patterns. Every database query must filter by the complete scope identity, not only the parent trip or expense group ID.
+
+Do not accept client-calculated balances, paid totals, shares, or suggested transfers.
+
+### 7.5 Isolation example
+
+Suppose:
+
+- Main Group members: Piyush, Rahul, Aman, Karan.
+
+- Private Group A members: Piyush, Rahul, Aman.
+
+- Private Group B members: Piyush, Karan.
+
+If Piyush owes Rahul ₹500 in Private Group A and owes Karan ₹300 in Private Group B:
+
+- Paying Rahul ₹500 changes only Private Group A's balance.
+
+- It does not change Private Group B's balance.
+
+- It does not change Main Group balances.
+
+This must remain true in database queries, services, APIs, UI summaries, and settlement history.
+
+## 8. Scope-Aware Settlements & Undo
+
+- Reuse the existing settlement service and validation logic.
+
+- Record a settlement only within the explicitly selected financial scope.
+
+- Re-derive live balances for that exact scope at mutation time; never trust a client-supplied balance or debt amount.
+
+- Validate that the payer genuinely owes the recipient within that same scope at the time of recording.
+
+- Preserve partial settlement behavior and recomputation semantics.
+
+- Preserve existing authorization rules for who may record a settlement, including the current rule that the recorded-by user must be one of the actual payer/recipient where applicable.
+
+- Preserve existing undo permissions and confirmation behavior, unless the current implementation has a documented security requirement to change them.
+
+- Undoing a settlement must restore only the balance in the settlement's own scope.
+
+- Settlement history must be queried and displayed only within the selected scope.
+
+- A settlement cannot be used to offset a debt from another Private Group or the Main Group, even when the same payer and recipient are involved in multiple groups.
+
+- Make settlement writes and balance validation atomic using the existing transaction/concurrency strategy.
+
+## 9. Backend API & Authorization
+
+Inspect existing route naming and API conventions first. Extend them consistently rather than introducing a disconnected API style.
+
+Required capabilities:
+
+- Create a Private Expense Group.
+
+- List Private Expense Groups visible to the requester within a trip.
+
+- Get Private Expense Group details and members.
+
+- Add/remove members with parent-trip membership validation and authorization.
+
+- Rename a Private Expense Group if supported by existing product permissions.
+
+- Create/list/get/edit/delete expenses in a specific scope.
+
+- Fetch balances and simplified debts for a specific scope.
+
+- Record/list/undo settlements for a specific scope.
+
+Authorization requirements:
+
+- Validate current parent-trip/Main Expense Group membership.
+
+- Validate Private Expense Group membership for every private read and write.
+
+- Only authorized users may manage Private Expense Group settings and membership.
+
+- Do not expose private group names, member lists, expense descriptions, amounts, payer details, participants, balances, or settlement history to non-members.
+
+- Validate that every ID belongs to the same parent trip and exact scope.
+
+- Never trust client-supplied scope, group membership, split amount, balance, or settlement amount without server-side validation.
+
+- Recalculate financial eligibility from persisted records at mutation time.
+
+- Prevent IDOR vulnerabilities by checking authorization in the service layer on every relevant read and write endpoint, not only in frontend visibility or route middleware.
+
+- Follow Module 1's information-leak policy: inaccessible and non-existent private resources should have indistinguishable safe responses, following the project's established convention.
+
+- Keep route handlers thin: validate/parse → call service → map result.
+
+## 10. UX / UI Requirements — Highest Priority
+
+Core principle: users must always understand which group they are viewing and exactly who will share an expense. There must be no ambiguity between Main Group and Private Group activity.
+
+The interface must be simple, obvious, and difficult to misuse. Avoid complicated terminology, hidden scope rules, crowded screens, or workflows that make users guess who can see or owes an expense.
+
+### 10.1 Make the active group unmistakable
+
+- Always identify the current context as Main Group or Private Group · [group name].
+
+- Show the selected group clearly in the page header and navigation context.
+
+- Use plain-language labels. Never expose technical labels such as GROUP, PRIVATE, scope, or ledger in ordinary user-facing UI.
+
+- Do not rely only on color, a tiny icon, or a subtle highlight to distinguish scopes.
+
+- Keep the selected group context visible while navigating between Expenses, Balances, and Settlements.
+
+### 10.2 Simple group navigation
+
+- Within a trip, provide a clear way to switch between Main Group and Private Groups.
+
+- Use a simple group selector or clearly separated navigation section, following the existing TripSend navigation patterns.
+
+- Display Private Groups using their user-created names, such as Roommates or Bike Trip.
+
+- Do not mix expenses from different scopes into one undifferentiated list by default.
+
+- If an existing trip-wide activity view includes multiple scopes, label every item with its owning group and make the scope clear before users open or act on it.
+
+### 10.3 Expense creation must prevent wrong-scope mistakes
+
+When creating an expense:
+
+- Clearly show the group where the expense is being created.
+
+- Create it only in the currently selected scope.
+
+- Clearly show who will share the expense.
+
+- In Main Group, explain that it is shared with Main Group members.
+
+- In a Private Group, show the Private Group name and the members who will share it.
+
+- Never make users infer participants from an icon, color, or hidden setting.
+
+- If the target group changes, update the displayed group name and participant preview before submission.
+
+- Never silently move an expense between groups.
+
+- Use contextual submit wording where helpful, such as Add expense to Roommates, instead of an ambiguous generic action.
+
+- Prevent duplicate submission and show clear validation/error feedback.
+
+### 10.4 Private Group creation
+
+Keep the flow short and understandable:
+1. Enter a group name.
+2. Select members from eligible trip members.
+3. Review the selected members.
+4. Create the Private Expense Group.
+Explain in plain language that expenses and balances in this group are separate from the Main Group and other Private Groups. Do not overload the flow with advanced financial settings.
+
+### 10.5 Group overview
+
+Each group should have a focused overview showing:
+
+- Group name and member list/count.
+
+- Total expenses in this group only.
+
+- Current user's balance in this group only.
+
+- Clear navigation to Expenses, Balances, and Settlements.
+
+Do not show combined totals as if they belong to the selected group. If trip-wide totals appear elsewhere, label them explicitly as trip-wide and never mix them into a group's balances.
+
+### 10.6 Expenses, balances, and settlements UI
+
+- Expenses: show only expenses belonging to the selected scope by default.
+
+- Balances: show only balances and suggested transfers belonging to the selected scope.
+
+- Settlements: show only settlement history belonging to the selected scope.
+
+- Clearly label the current group on all three pages.
+
+- Make it difficult to record or undo a settlement in the wrong group.
+
+- Never show a combined balance that could be mistaken for a scope-specific balance.
+
+- Preserve existing confirmation and authorization patterns for financially meaningful actions.
+
+### 10.7 Visual design
+
+- Inspect and follow existing TripSend components, spacing, typography, color tokens, dialogs, and responsive conventions.
+
+- Keep the interface clean, calm, and easy to scan.
+
+- Use clear hierarchy and whitespace.
+
+- Avoid excessive cards, borders, gradients, decorative illustrations, and unnecessary badges.
+
+- Do not rely on color alone to distinguish Main and Private Groups; use explicit names and text labels.
+
+- Ensure mobile layouts are equally understandable.
+
+- Include loading, empty, error, and permission-denied states.
+
+- Empty states should explain the next useful action in plain language.
+
+- Do not redesign unrelated pages or introduce a new visual design system.
+
+### 10.8 Prevent confusing/destructive actions
+
+- Clearly distinguish deleting a Private Expense Group from leaving it.
+
+- Before deleting/archiving a Private Expense Group, explain what happens to its expenses, splits, balances, and settlements.
+
+- Follow the existing product's deletion policy. Never cascade-delete financial history without an explicit approved rule.
+
+- Do not show actions to unauthorized users.
+
+- Never imply that a Private Group expense is shared with the whole trip.
+
+## 11. Membership History & Financial Data Retention
+
+- Adding a new member affects only expenses created after they join; it must not rewrite historical split snapshots.
+
+- Removing a member must not erase their historical obligations, shares, or settlement records.
+
+- A former member must not retain access to private group information merely because historical financial records still reference them.
+
+- Keep historical records available to authorized current members for correct accounting, following existing product policy.
+
+- Define behavior for a user removed from the parent trip, a user removed from one Private Group, and a user later re-added to the trip.
+
+- Do not silently clear balances, fabricate settlements, or transfer obligations when membership changes.
+
+- Document any lifecycle edge case not already defined by Modules 1–7 before implementing it.
+
+## 12. Validation, Error Handling & Performance
+
+- Validate every path parameter and request body using the project's existing validation approach.
+
+- Reject malformed IDs, invalid names, duplicate memberships, non-trip members, cross-trip references, and mismatched expense/settlement scopes.
+
+- Reject client attempts to override trusted creator, group, scope, participant, split, balance, or settlement fields.
+
+- Use parameterized Drizzle queries only.
+
+- Map database constraint failures to safe client errors using existing conventions.
+
+- Never expose SQL errors, constraint names, stack traces, or private data to clients.
+
+- Use indexes for parent-group listing, private membership checks, scope-filtered expenses, splits, balances, and settlement history.
+
+- Avoid N+1 queries and unbounded reads.
+
+- Use transactions for group creation + member assignment, expense + split writes, and settlement mutations.
+
+- Use a consistent transaction/isolation strategy so concurrent membership changes, expense creation, and settlement operations cannot produce partial or cross-scope financial state.
+
+- Do not add caching or materialized summaries before there is a measured need.
+
+## 13. Tests — Production-Quality Coverage
+
+Follow existing test setup. Use layered unit, database integration, real HTTP API, frontend, migration/constraint, and regression tests. Do not rely only on mocks for database or authorization guarantees.
+
+### 13.1 Private Expense Group management
+
+- Authorized trip member can create a Private Expense Group.
+
+- Creator is included as a member.
+
+- Eligible trip members can be selected and added.
+
+- Users from another trip or non-members are rejected.
+
+- Duplicate membership is prevented.
+
+- A user can belong to multiple Private Expense Groups.
+
+- Listing returns only groups visible to the requester.
+
+- Non-member cannot retrieve a private group's details or member list, including by guessing/knowing its ID.
+
+- Unauthorized responses follow the same safe status/body policy as nonexistent resources.
+
+- Parent-trip removal immediately revokes access to all private groups, even if stale membership rows remain.
+
+- Re-adding a user to the trip does not silently restore old private memberships.
+
+### 13.2 Expense scope and split isolation
+
+- Existing Main Group expense creation/list/get/edit/delete behavior remains unchanged.
+
+- Main Group expenses create splits using the existing Main Group participant rules.
+
+- Private Group A expenses create splits only for A members.
+
+- Private Group B expenses create splits only for B members.
+
+- A user belonging to both A and B has separate split records for each group's expenses.
+
+- A non-member cannot read private expense details or split information.
+
+- Cross-trip, cross-group, and mismatched-scope IDs are rejected.
+
+- Editing an amount recalculates shares only for the stored participant snapshot in that same scope.
+
+- Soft-deleted expenses are excluded from normal reads and calculations.
+
+- Expense and split writes roll back together on failure.
+
+### 13.3 Balance isolation
+
+- Main Group balances exclude every Private Group expense and settlement.
+
+- Private Group A balances exclude Main Group and Group B expenses and settlements.
+
+- Private Group B balances exclude Main Group and Group A expenses and settlements.
+
+- Users who belong to multiple Private Groups have independent balances in each.
+
+- Net balances reconcile to zero per currency for valid source data.
+
+- Debt simplification never creates cross-scope transfers.
+
+- Soft-deleted expenses are excluded consistently.
+
+- Historical split snapshots are respected after membership changes.
+
+### 13.4 Settlement isolation
+
+- Main Group settlement changes only Main Group balances.
+
+- Private Group A settlement changes only A balances.
+
+- Private Group B settlement changes only B balances.
+
+- A settlement cannot be recorded against a debt from another scope.
+
+- Partial settlement recomputes the remaining debt only within the same scope.
+
+- Undo restores only the relevant scope's balance.
+
+- Existing recorded-by authorization and undo permissions remain enforced.
+
+- Settlement history queries never mix scopes.
+
+- Concurrent settlement attempts cannot over-settle or apply a payment to the wrong scope.
+
+### 13.5 UX and frontend tests
+
+- Active group name and scope are clearly visible on Expenses, Balances, and Settlements pages.
+
+- Switching groups updates all relevant data and participant context.
+
+- Expense creation clearly shows who will share the expense before submission.
+
+- Main Group and Private Group expenses cannot be confused in lists or details.
+
+- Private Group creation clearly explains that it is separate from Main Group calculations.
+
+- Empty, loading, error, and permission-denied states are understandable.
+
+- Mobile layouts preserve clear scope context.
+
+- Destructive actions show appropriate confirmation and consequences.
+
+- Test keyboard operation, accessible labels, dialog focus, and error announcements where supported by the existing test stack.
+
+### 13.6 Migration, API, security, and regression tests
+
+- Migration applies to a database containing existing Modules 1–7 data without loss or corruption.
+
+- Existing expenses and settlements remain Main Group scoped after migration.
+
+- Database constraints reject invalid scope/group combinations and cross-trip membership references where implemented.
+
+- Real HTTP tests verify response shapes, status codes, safe errors, and scope isolation.
+
+- IDOR tests cover every private read and write endpoint.
+
+- Existing Modules 1–7 test suites continue passing.
+
+- Every failure-path test verifies both the returned error and unchanged database state where appropriate.
+
+- Run and report actual results for full tests, typecheck, lint, and production build. Do not claim checks passed unless they were run.
+
+## 14. Implementation Workflow
+
+Work incrementally. Do not implement the entire feature as one unreviewed change.
+
+1\. Inspect Modules 1–7 and report the actual current architecture, schema, service flows, authorization rules, and frontend conventions.
+
+2\. Propose the smallest compatible schema changes for Private Expense Groups, membership, expense scope, and settlement scope.
+
+3\. Explain the migration/backfill strategy for existing expenses, splits, and settlements before changing data.
+
+4\. Implement Private Expense Group persistence, membership management, and authorization.
+
+5\. Add scope-aware expense create/list/get/edit/delete behavior while preserving Main Group behavior.
+
+6\. Add independent balance and debt-simplification calculations using the existing calculation engine.
+
+7\. Add scope-aware settlement recording, listing, and undo using the existing settlement engine.
+
+8\. Implement the simple, unmistakable UX for switching groups and managing Private Expense Groups.
+
+9\. Add and run focused tests after each stage.
+
+10\. Run the full test suite, type checks, lint, and relevant production build checks.
+
+Do not perform unrelated refactors. Follow existing project conventions and reuse existing components and services. If implementation reveals a conflict with this specification or existing Modules 1–7 behavior, stop and explain the conflict before making a destructive or breaking change.
+
+## 15. Deliverables & Definition of Done
+
+1\. Drizzle schema changes and reviewed migrations, including safe backfill of existing financial records.
+
+2\. Private Expense Group persistence and membership services with reusable authorization helpers.
+
+3\. Scope-aware expense operations reusing existing expense and split tables.
+
+4\. Independent Main Group and per-Private-Group balance/debt-simplification results.
+
+5\. Scope-aware settlement record/list/undo behavior reusing existing settlement infrastructure.
+
+6\. Simple, clear frontend navigation and group-scoped Expenses, Balances, and Settlements experiences.
+
+7\. Production-quality tests covering isolation, authorization, membership lifecycle, settlements, migrations, UI, and regressions.
+
+8\. A short implementation summary listing files added/changed, migration steps, API changes, design decisions, deviations, actual test results, and follow-ups.
+
+Done means:
+
+- A trip can contain multiple Private Expense Groups.
+
+- Each Private Expense Group has its own members.
+
+- Every expense and settlement belongs to exactly one financial scope.
+
+- Main Group calculations are unaffected by Private Group activity.
+
+- Every Private Expense Group has independent balances, debt simplification, and settlements.
+
+- Cross-scope settlement contamination is impossible.
+
+- Private data is protected by backend authorization.
+
+- Historical splits and settlements remain accurate after membership changes.
+
+- The UI makes the active group and expense participants unmistakably clear.
+
+- Users cannot easily confuse Main Group expenses with Private Group expenses.
+
+- Existing Modules 1–7 workflows and tests continue working.
+
+- All migrations and quality checks are actually run and reported.
+
+## 16. Final Product Principle
+
+One trip. One existing Main Expense Group. Multiple optional Private Expense Groups. One reusable expense engine. Completely separate financial calculations and an unmistakably clear user experience.
+
+## 17. Implementation Notes
+
+After completing this module, save implementation notes under the project's features/ folder, following existing documentation conventions.

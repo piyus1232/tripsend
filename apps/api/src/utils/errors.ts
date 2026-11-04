@@ -82,6 +82,12 @@ export class InvalidExpenseGroupError extends AppError {
   }
 }
 
+export class ExpenseGroupNotEmptyError extends AppError {
+  constructor(message = "This group still has expenses") {
+    super(message, 409, "EXPENSE_GROUP_NOT_EMPTY");
+  }
+}
+
 export class InvalidExpenseError extends AppError {
   constructor(message = "Invalid expense request") {
     super(message, 400, "EXPENSE_INVALID");

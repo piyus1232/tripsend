@@ -26,6 +26,12 @@ export const expenseGroups = pgTable(
       onDelete: "set null",
     }),
     isDefault: boolean("is_default").notNull().default(false),
+    // Archive rather than delete. expenses.expense_group_id and
+    // expense_settlements.expense_group_id are both ON DELETE CASCADE, so
+    // dropping a group row would hard-delete its financial history — past the
+    // soft-delete that every other destructive path respects. A group that has
+    // ever held money can only be archived; see deleteExpenseGroup.
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

@@ -65,12 +65,12 @@ function DialogContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-2 right-2"
+                className="absolute top-4 right-4 z-[60] text-white hover:bg-white/10 hover:text-white"
                 size="icon-sm"
               />
             }
           >
-            <XIcon
+            <XIcon className="size-5 text-white"
             />
             <span className="sr-only">Close</span>
           </DialogPrimitive.Close>

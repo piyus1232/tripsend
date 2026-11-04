@@ -122,7 +122,7 @@ describe("GET /expense-groups/:groupId/balances", () => {
     expect(inr?.suggestedTransfers).toEqual([{ fromUserId: member.id, toUserId: owner.id, amount: 500 }]);
   });
 
-  it("rejects a private (non-default) group id with 400", async () => {
+  it("serves balances for a private group the requester belongs to", async () => {
     const owner = await createTestUser();
     const cookie = await sessionCookieFor(owner);
     const tripId = await createTripViaRoute(cookie, "Route Balance Private Group Trip");
@@ -141,6 +141,6 @@ describe("GET /expense-groups/:groupId/balances", () => {
         headers: { Cookie: cookie },
       }),
     );
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(200);
   });
 });

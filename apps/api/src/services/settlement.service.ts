@@ -4,7 +4,7 @@ import { db } from "@/db/client";
 import { expenseSettlements, trips, users } from "@/models";
 import type { ExpenseSettlementRow } from "@/models";
 import { getMainGroupBalances } from "@/services/balance.service";
-import { assertCanAccessMainGroup } from "@/services/expense.service";
+import { assertCanAccessGroup } from "@/services/expense-group.service";
 import { createNotifications } from "@/services/notification.service";
 import { publishNotification } from "@/services/realtime.service";
 import { getDisplayName } from "@/services/trip.service";
@@ -66,7 +66,7 @@ export async function recordSettlement(
   requesterId: string,
   input: RecordSettlementInput,
 ): Promise<SettlementEntry> {
-  const group = await assertCanAccessMainGroup(groupId, requesterId);
+  const group = await assertCanAccessGroup(groupId, requesterId);
 
   if (requesterId !== input.fromUserId && requesterId !== input.toUserId) {
     throw new ForbiddenError("Only the payer or recipient can record this settlement");
@@ -174,7 +174,7 @@ async function getSettlement(settlementId: string): Promise<SettlementEntry> {
 }
 
 export async function listSettlements(groupId: string, requesterId: string): Promise<SettlementEntry[]> {
-  await assertCanAccessMainGroup(groupId, requesterId);
+  await assertCanAccessGroup(groupId, requesterId);
 
   const rows = await db
     .select(withParticipantsSelect())
@@ -193,7 +193,7 @@ export async function listSettlements(groupId: string, requesterId: string): Pro
 // to the two original parties, since this is about fixing a mistake, not
 // declaring a fact about money that moved).
 export async function deleteSettlement(groupId: string, requesterId: string, settlementId: string): Promise<void> {
-  await assertCanAccessMainGroup(groupId, requesterId);
+  await assertCanAccessGroup(groupId, requesterId);
 
   // Scoped by expenseGroupId too — knowing a settlement's ID alone must not
   // let someone target a settlement belonging to a different group just by

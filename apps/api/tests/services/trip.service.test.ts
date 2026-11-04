@@ -2,7 +2,11 @@ import { describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tripMembers, trips } from "@/models";
+import { createExpense } from "@/services/expense.service";
+import { createExpenseGroup } from "@/services/expense-group.service";
 import { createTrip, getTripById, listTripsForUser } from "@/services/trip.service";
+import { expenseGroups } from "@/models";
+import { and } from "drizzle-orm";
 import { createTestUser } from "../helpers/test-auth";
 
 describe("createTrip", () => {
@@ -105,5 +109,42 @@ describe("listTripsForUser", () => {
     const result = await listTripsForUser(user.id);
 
     expect(result).toEqual([]);
+  });
+});
+
+describe("listTripsForUser spending total", () => {
+  it("counts main-group spending but never a private group's", async () => {
+    const owner = await createTestUser();
+    const { trip } = await createTrip(owner.id, "Spending Scope Trip");
+
+    const [mainGroup] = await db
+      .select()
+      .from(expenseGroups)
+      .where(and(eq(expenseGroups.tripId, trip.id), eq(expenseGroups.isDefault, true)))
+      .limit(1);
+    if (!mainGroup) throw new Error("default group missing");
+
+    const { group: privateGroup } = await createExpenseGroup(trip.id, owner.id, "Just Us", []);
+
+    await createExpense(mainGroup.id, owner.id, {
+      description: "Shared hotel",
+      amount: 1000,
+      currency: "INR",
+      category: "accommodation",
+      paidByUserId: owner.id,
+    });
+    await createExpense(privateGroup.id, owner.id, {
+      description: "Secret gift",
+      amount: 750,
+      currency: "INR",
+      category: "shopping",
+      paidByUserId: owner.id,
+    });
+
+    const [listed] = await listTripsForUser(owner.id);
+
+    // 1000, not 1750 — the private group's spend must not surface here, where
+    // every trip member can see it regardless of group membership.
+    expect(listed?.spending).toEqual([{ currency: "INR", amount: 1000 }]);
   });
 });

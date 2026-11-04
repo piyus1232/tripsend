@@ -150,10 +150,21 @@ export async function listTripsForUser(
       .from(tripMembers)
       .where(inArray(tripMembers.tripId, tripIds))
       .groupBy(tripMembers.tripId),
+    // Main group only. Private groups are visible solely to their own members,
+    // so folding their amounts into a trip-wide total would expose private
+    // spending to every trip member on the trips list. Keeping it to the
+    // default group also means the figure reads the same for everyone:
+    // "what the trip shared", not "what I can see".
     db.select({ tripId: expenseGroups.tripId, currency: expenses.currency, amount: sum(expenses.amount) })
       .from(expenses)
       .innerJoin(expenseGroups, eq(expenses.expenseGroupId, expenseGroups.id))
-      .where(and(inArray(expenseGroups.tripId, tripIds), isNull(expenses.deletedAt)))
+      .where(
+        and(
+          inArray(expenseGroups.tripId, tripIds),
+          eq(expenseGroups.isDefault, true),
+          isNull(expenses.deletedAt),
+        ),
+      )
       .groupBy(expenseGroups.tripId, expenses.currency),
     coverIds.length === 0 ? Promise.resolve([]) : db
       .select({ id: tripMedia.id, objectKey: tripMedia.objectKey, mimeType: tripMedia.mimeType })

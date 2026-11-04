@@ -1,7 +1,7 @@
 import { alias } from "drizzle-orm/pg-core";
 import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db/client";
-import { expenses, trips, tripMembers, users } from "@/models";
+import { expenseGroupMembers, expenses, trips, tripMembers, users } from "@/models";
 import {
   type ExpenseAuditEntry,
   listExpenseHistory,
@@ -36,18 +36,6 @@ const createdByUser = alias(users, "created_by_user");
 
 function normalizeDescription(raw: string): string {
   return raw.trim().replace(/\s+/g, " ").slice(0, MAX_EXPENSE_DESCRIPTION_LENGTH);
-}
-
-// This module only supports the trip's main (default) expense group — private
-// groups are explicitly out of scope. Reuses Module 1's assertCanAccessGroup
-// for the actual trip-membership + group-visibility check, then layers the
-// "must be the default group" restriction on top.
-export async function assertCanAccessMainGroup(groupId: string, requesterId: string) {
-  const group = await assertCanAccessGroup(groupId, requesterId);
-  if (!group.isDefault) {
-    throw new InvalidExpenseError("Expenses are only supported in the trip's main group for now");
-  }
-  return group;
 }
 
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -118,14 +106,31 @@ function validateExpenseFields(input: CreateExpenseInput): ValidatedExpenseField
   };
 }
 
-async function assertPayerIsTripMember(tripId: string, paidByUserId: string): Promise<void> {
+// Scoped to the expense's own group, not just the trip. For the main group the
+// two are equivalent (its membership mirrors trip membership), but for a
+// private group a trip member who isn't in the group must not be set as payer:
+// they'd receive no split, yet appear in that group's balances as someone owed
+// money in a group they cannot see.
+async function assertPayerIsGroupMember(groupId: string, paidByUserId: string): Promise<void> {
   const [payerMembership] = await db
-    .select({ userId: tripMembers.userId })
-    .from(tripMembers)
-    .where(and(eq(tripMembers.tripId, tripId), eq(tripMembers.userId, paidByUserId)))
+    .select({ userId: expenseGroupMembers.userId })
+    .from(expenseGroupMembers)
+    .innerJoin(
+      tripMembers,
+      and(
+        eq(tripMembers.tripId, expenseGroupMembers.tripId),
+        eq(tripMembers.userId, expenseGroupMembers.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(expenseGroupMembers.expenseGroupId, groupId),
+        eq(expenseGroupMembers.userId, paidByUserId),
+      ),
+    )
     .limit(1);
   if (!payerMembership) {
-    throw new InvalidExpenseError("The payer must be a current member of this trip");
+    throw new InvalidExpenseError("The payer must be a current member of this expense group");
   }
 }
 
@@ -138,9 +143,9 @@ export async function createExpense(
   requesterId: string,
   input: CreateExpenseInput,
 ): Promise<ExpenseWithSplits> {
-  const group = await assertCanAccessMainGroup(groupId, requesterId);
+  const group = await assertCanAccessGroup(groupId, requesterId);
   const fields = validateExpenseFields(input);
-  await assertPayerIsTripMember(group.tripId, input.paidByUserId);
+  await assertPayerIsGroupMember(groupId, input.paidByUserId);
 
   const [trip] = await db.select({ name: trips.name }).from(trips).where(eq(trips.id, group.tripId)).limit(1);
   const actorDisplayName = await getDisplayName(requesterId);
@@ -207,7 +212,7 @@ export async function createExpense(
 }
 
 // Loads a non-deleted expense and checks access (trip membership + main
-// group, via assertCanAccessMainGroup — same identical-404 info-leak
+// group, via assertCanAccessGroup — same identical-404 info-leak
 // protection as getExpense). Any current trip member may modify any expense
 // in the group — this is a shared, collaborative log, not a per-row
 // ownership model (deliberate policy: see specs/features/007 "any member can
@@ -216,7 +221,7 @@ export async function createExpense(
 async function loadModifiableExpense(
   expenseId: string,
   requesterId: string,
-): Promise<{ expense: ExpenseRow; tripId: string }> {
+): Promise<{ expense: ExpenseRow }> {
   const [expense] = await db
     .select()
     .from(expenses)
@@ -227,10 +232,8 @@ async function loadModifiableExpense(
     throw new NotFoundError("Expense not found");
   }
 
-  let tripId: string;
   try {
-    const group = await assertCanAccessMainGroup(expense.expenseGroupId, requesterId);
-    tripId = group.tripId;
+    await assertCanAccessGroup(expense.expenseGroupId, requesterId);
   } catch (err) {
     if (err instanceof NotFoundError) {
       throw new NotFoundError("Expense not found");
@@ -238,7 +241,7 @@ async function loadModifiableExpense(
     throw err;
   }
 
-  return { expense, tripId };
+  return { expense };
 }
 
 export async function updateExpense(
@@ -246,9 +249,9 @@ export async function updateExpense(
   requesterId: string,
   input: CreateExpenseInput,
 ): Promise<ExpenseWithSplits> {
-  const { expense: existing, tripId } = await loadModifiableExpense(expenseId, requesterId);
+  const { expense: existing } = await loadModifiableExpense(expenseId, requesterId);
   const fields = validateExpenseFields(input);
-  await assertPayerIsTripMember(tripId, input.paidByUserId);
+  await assertPayerIsGroupMember(existing.expenseGroupId, input.paidByUserId);
 
   return db.transaction(async (tx) => {
     const [updated] = await tx
@@ -347,7 +350,7 @@ export async function listExpenses(
   requesterId: string,
   rawCursor: string | undefined,
 ): Promise<{ items: ExpenseWithParticipants[]; nextCursor: string | null }> {
-  await assertCanAccessMainGroup(groupId, requesterId);
+  await assertCanAccessGroup(groupId, requesterId);
 
   const cursor = rawCursor ? decodeCursor(rawCursor) : null;
   const scope = and(eq(expenses.expenseGroupId, groupId), isNull(expenses.deletedAt));
@@ -406,7 +409,7 @@ export async function getExpense(
   // endpoint takes no group/trip ID from the caller, so nothing client-supplied
   // is ever trusted for access control.
   try {
-    await assertCanAccessMainGroup(row.expense.expenseGroupId, requesterId);
+    await assertCanAccessGroup(row.expense.expenseGroupId, requesterId);
   } catch (err) {
     if (err instanceof NotFoundError) {
       throw new NotFoundError("Expense not found");
@@ -438,7 +441,7 @@ export async function getExpenseHistory(
   }
 
   try {
-    await assertCanAccessMainGroup(expense.expenseGroupId, requesterId);
+    await assertCanAccessGroup(expense.expenseGroupId, requesterId);
   } catch (err) {
     if (err instanceof NotFoundError) {
       throw new NotFoundError("Expense not found");

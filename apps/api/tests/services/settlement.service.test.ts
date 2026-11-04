@@ -214,19 +214,25 @@ describe("recordSettlement", () => {
     ).rejects.toMatchObject({ status: 404 });
   });
 
-  it("rejects a private (non-default) group with 400", async () => {
+  it("hides a private group's settlements from a trip member who is not in it", async () => {
     const owner = await createTestUser();
+    const outsider = await createTestUser();
     const { trip } = await createTrip(owner.id, "Settlement Private Group Trip");
+    const mainGroupId = await getDefaultGroupId(trip.id);
+    await addMainGroupMember(trip.id, mainGroupId, outsider.id);
+
     const { group } = await createExpenseGroup(trip.id, owner.id, "Side trip", []);
 
+    // Indistinguishable from "no such group" — the info-leak policy.
+    await expect(listSettlements(group.id, outsider.id)).rejects.toMatchObject({ status: 404 });
     await expect(
-      recordSettlement(group.id, owner.id, {
-        fromUserId: owner.id,
+      recordSettlement(group.id, outsider.id, {
+        fromUserId: outsider.id,
         toUserId: owner.id,
         amount: 100,
         currency: "INR",
       }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ status: 404 });
   });
 
   it("can still settle with a member who has since left the trip", async () => {

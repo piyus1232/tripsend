@@ -261,12 +261,43 @@ describe("getMainGroupBalances", () => {
     await expect(getMainGroupBalances(groupId, outsider.id)).rejects.toMatchObject({ status: 404 });
   });
 
-  it("rejects a private (non-default) group with 400", async () => {
+  it("calculates a private group's balances independently of the main group", async () => {
     const { createExpenseGroup } = await import("@/services/expense-group.service");
     const owner = await createTestUser();
+    const member = await createTestUser();
     const { trip } = await createTrip(owner.id, "Balance Private Group Trip");
-    const { group } = await createExpenseGroup(trip.id, owner.id, "Side trip", []);
+    const mainGroupId = await getDefaultGroupId(trip.id);
+    await addMainGroupMember(trip.id, mainGroupId, member.id);
 
-    await expect(getMainGroupBalances(group.id, owner.id)).rejects.toMatchObject({ status: 400 });
+    const { group } = await createExpenseGroup(trip.id, owner.id, "Side trip", [member.id]);
+
+    // One expense in each scope, same two people, different amounts.
+    await createExpense(mainGroupId, owner.id, {
+      description: "Shared hotel",
+      amount: 1000,
+      currency: "INR",
+      category: "accommodation",
+      paidByUserId: owner.id,
+    });
+    await createExpense(group.id, owner.id, {
+      description: "Side trip fuel",
+      amount: 400,
+      currency: "INR",
+      category: "transport",
+      paidByUserId: member.id,
+    });
+
+    const mainBalances = await getMainGroupBalances(mainGroupId, owner.id);
+    const privateBalances = await getMainGroupBalances(group.id, owner.id);
+
+    // Main: owner paid 1000, each owes 500 -> owner +500, member -500.
+    const mainOwner = mainBalances[0]?.members.find((m) => m.userId === owner.id);
+    expect(mainOwner?.netBalance).toBe(500);
+
+    // Private: member paid 400, each owes 200 -> owner -200, member +200.
+    // The main-group expense must not leak into these numbers.
+    const privateOwner = privateBalances[0]?.members.find((m) => m.userId === owner.id);
+    expect(privateOwner?.netBalance).toBe(-200);
+    expect(privateOwner?.totalPaid).toBe(0);
   });
 });

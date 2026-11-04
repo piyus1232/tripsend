@@ -1,13 +1,26 @@
-import { and, asc, count, desc, eq, exists, inArray, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, inArray, isNull, or } from "drizzle-orm";
 import { db, type DbExecutor } from "@/db/client";
-import { expenseGroupMembers, expenseGroups, tripMembers, trips, users } from "@/models";
+import {
+  expenseGroupMembers,
+  expenseGroups,
+  expenseSettlements,
+  expenses,
+  tripMembers,
+  trips,
+  users,
+} from "@/models";
 import type {
   ExpenseGroupMemberRow,
   ExpenseGroupMemberSummary,
   ExpenseGroupRow,
   TripMemberRow,
 } from "@/types";
-import { ForbiddenError, InvalidExpenseGroupError, NotFoundError } from "@/utils/errors";
+import {
+  ExpenseGroupNotEmptyError,
+  ForbiddenError,
+  InvalidExpenseGroupError,
+  NotFoundError,
+} from "@/utils/errors";
 
 const DEFAULT_GROUP_NAME = "All members";
 const MAX_NAME_LENGTH = 100;
@@ -195,6 +208,7 @@ export async function createExpenseGroup(
 export async function listExpenseGroups(
   tripId: string,
   requesterId: string,
+  includeArchived = false,
 ): Promise<Array<ExpenseGroupRow & { memberCount: number }>> {
   await requireTripMembership(tripId, requesterId);
 
@@ -213,7 +227,13 @@ export async function listExpenseGroups(
   const groups = await db
     .select({ group: expenseGroups })
     .from(expenseGroups)
-    .where(and(eq(expenseGroups.tripId, tripId), or(eq(expenseGroups.isDefault, true), isGroupMember)))
+    .where(
+      and(
+        eq(expenseGroups.tripId, tripId),
+        or(eq(expenseGroups.isDefault, true), isGroupMember),
+        includeArchived ? undefined : isNull(expenseGroups.archivedAt),
+      ),
+    )
     .orderBy(desc(expenseGroups.isDefault), asc(expenseGroups.createdAt));
 
   if (groups.length === 0) {
@@ -281,4 +301,140 @@ export async function getExpenseGroup(
     .where(eq(expenseGroupMembers.expenseGroupId, groupId));
 
   return { group, members };
+}
+
+// The main group is not user-managed: its name is fixed and its membership
+// mirrors trip membership (maintained by trip creation and invite-accept).
+// Every management operation below is private-groups-only.
+function assertNotDefaultGroup(group: ExpenseGroupRow): void {
+  if (group.isDefault) {
+    throw new InvalidExpenseGroupError("The trip's main group cannot be modified");
+  }
+}
+
+export async function renameExpenseGroup(
+  groupId: string,
+  requesterId: string,
+  rawName: string,
+): Promise<ExpenseGroupRow> {
+  const group = await assertCanManageGroup(groupId, requesterId);
+  assertNotDefaultGroup(group);
+
+  const name = normalizeGroupName(rawName);
+  if (!name) {
+    throw new InvalidExpenseGroupError("Group name cannot be empty");
+  }
+
+  const [updated] = await db
+    .update(expenseGroups)
+    .set({ name, updatedAt: new Date() })
+    .where(eq(expenseGroups.id, groupId))
+    .returning();
+  if (!updated) {
+    throw new Error("Failed to rename expense group");
+  }
+  return updated;
+}
+
+export async function addGroupMembers(
+  groupId: string,
+  requesterId: string,
+  rawUserIds: string[],
+): Promise<ExpenseGroupMemberSummary[]> {
+  const group = await assertCanManageGroup(groupId, requesterId);
+  assertNotDefaultGroup(group);
+
+  const userIds = Array.from(new Set(rawUserIds));
+  if (userIds.length === 0) {
+    throw new InvalidExpenseGroupError("No members to add");
+  }
+  if (userIds.length > MAX_MEMBER_IDS) {
+    throw new InvalidExpenseGroupError(`You can add at most ${MAX_MEMBER_IDS} members at once`);
+  }
+
+  // Everyone added must already be a current member of the parent trip.
+  const validMembers = await db
+    .select({ userId: tripMembers.userId })
+    .from(tripMembers)
+    .where(and(eq(tripMembers.tripId, group.tripId), inArray(tripMembers.userId, userIds)));
+  if (validMembers.length !== userIds.length) {
+    throw new InvalidExpenseGroupError("One or more selected members are not part of this trip");
+  }
+
+  await db
+    .insert(expenseGroupMembers)
+    .values(userIds.map((userId) => ({ expenseGroupId: groupId, tripId: group.tripId, userId })))
+    .onConflictDoNothing();
+
+  const { members } = await getExpenseGroup(groupId, requesterId);
+  return members;
+}
+
+export async function removeGroupMember(
+  groupId: string,
+  requesterId: string,
+  userId: string,
+): Promise<void> {
+  const group = await assertCanManageGroup(groupId, requesterId);
+  assertNotDefaultGroup(group);
+
+  const current = await listCurrentGroupMemberIds(db, groupId);
+  if (!current.includes(userId)) {
+    throw new NotFoundError("That member is not in this group");
+  }
+  if (current.length === 1) {
+    throw new InvalidExpenseGroupError("A group must keep at least one member");
+  }
+
+  // Deliberately only removes the membership row. Their historical splits and
+  // settlements stay, so past balances remain correct and still sum to zero —
+  // they simply stop receiving a share of new expenses and are reported with
+  // isCurrentMember: false, exactly as a removed trip member already is.
+  await db
+    .delete(expenseGroupMembers)
+    .where(
+      and(eq(expenseGroupMembers.expenseGroupId, groupId), eq(expenseGroupMembers.userId, userId)),
+    );
+}
+
+export async function setExpenseGroupArchived(
+  groupId: string,
+  requesterId: string,
+  archived: boolean,
+): Promise<ExpenseGroupRow> {
+  const group = await assertCanManageGroup(groupId, requesterId);
+  assertNotDefaultGroup(group);
+
+  const [updated] = await db
+    .update(expenseGroups)
+    .set({ archivedAt: archived ? new Date() : null, updatedAt: new Date() })
+    .where(eq(expenseGroups.id, groupId))
+    .returning();
+  if (!updated) {
+    throw new Error("Failed to update expense group");
+  }
+  return updated;
+}
+
+export async function deleteExpenseGroup(groupId: string, requesterId: string): Promise<void> {
+  const group = await assertCanManageGroup(groupId, requesterId);
+  assertNotDefaultGroup(group);
+
+  // Counts include soft-deleted expenses on purpose: a soft-deleted row is
+  // retained history, and the CASCADE would erase it for good.
+  const [[expenseCount], [settlementCount]] = await Promise.all([
+    db.select({ n: count() }).from(expenses).where(eq(expenses.expenseGroupId, groupId)),
+    db
+      .select({ n: count() })
+      .from(expenseSettlements)
+      .where(eq(expenseSettlements.expenseGroupId, groupId)),
+  ]);
+
+  if ((expenseCount?.n ?? 0) > 0 || (settlementCount?.n ?? 0) > 0) {
+    throw new ExpenseGroupNotEmptyError(
+      "This group has financial history and cannot be deleted. Archive it instead.",
+    );
+  }
+
+  await db.delete(expenseGroups).where(eq(expenseGroups.id, groupId));
 }

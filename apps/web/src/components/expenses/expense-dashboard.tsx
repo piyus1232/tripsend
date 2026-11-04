@@ -1,7 +1,7 @@
 "use client";
 
-import { AlertCircle, Lock, Loader2, Plus, Receipt, Search, SearchX, Wallet } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { AlertCircle, Lock, Loader2, Plus, Receipt, Search, SearchX, Settings2, Wallet } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -14,6 +14,9 @@ import { BalancesSection } from "@/components/expenses/balances-section";
 import { ExpenseRow } from "@/components/expenses/expense-row";
 import { SpendingChart } from "@/components/expenses/spending-chart";
 import { CATEGORY_LABEL } from "@/components/expenses/expense-category";
+import { CreateGroupDialog } from "@/components/expenses/create-group-dialog";
+import { GroupSettingsDialog } from "@/components/expenses/group-settings-dialog";
+import { GroupSwitcher } from "@/components/expenses/group-switcher";
 import { AvatarStack } from "@/components/members/avatar-stack";
 import { EmptyState } from "@/components/shell/empty-state";
 import { PageHeader } from "@/components/shell/page-header";
@@ -21,7 +24,11 @@ import { StatCard } from "@/components/shell/stat-card";
 import { StatusMessage } from "@/components/shell/status-message";
 import { useReadyTrip, useTrip } from "@/components/trips/trip-provider";
 import { ApiError } from "@/lib/api/client";
-import { listExpenseGroups } from "@/lib/api/expense-group";
+import {
+  getExpenseGroup,
+  listExpenseGroups,
+  type ExpenseGroupWithMemberCount,
+} from "@/lib/api/expense-group";
 import {
   EXPENSE_CATEGORIES,
   listExpenses,
@@ -40,6 +47,8 @@ type State =
   | {
       status: "ready";
       groupId: string;
+      /** null for the main group, whose members are the whole trip. */
+      memberIds: Set<string> | null;
       items: ExpenseWithParticipants[];
       nextCursor: string | null;
     };
@@ -91,7 +100,44 @@ export function ExpenseDashboard() {
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
 
+  // Which ledger we're looking at. Held in the URL so a group view is
+  // linkable and survives a refresh; absent means the trip's main group.
+  const searchParams = useSearchParams();
+  const requestedGroupId = searchParams.get("group");
+  const [groups, setGroups] = useState<ExpenseGroupWithMemberCount[] | null>(null);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [groupsRefreshKey, setGroupsRefreshKey] = useState(0);
+
   const tripId = trip.id;
+  const mainGroupId = groups?.find((group) => group.isDefault)?.id ?? null;
+  const activeGroup =
+    groups?.find((group) => group.id === requestedGroupId) ??
+    groups?.find((group) => group.isDefault) ??
+    null;
+  const activeGroupId = activeGroup?.id ?? null;
+
+  function selectGroup(groupId: string) {
+    const query = groupId === mainGroupId ? "" : `?group=${groupId}`;
+    router.replace(`/trips/${tripId}/expenses${query}`, { scroll: false });
+  }
+
+  // The group list drives the switcher and resolves which group is active.
+  useEffect(() => {
+    let active = true;
+    listExpenseGroups(tripId)
+      .then((result) => {
+        if (active) setGroups(result.groups);
+      })
+      .catch(() => {
+        if (active) setGroups([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tripId, groupsRefreshKey]);
+
+
 
   useEffect(() => {
     const openDialog = () => setDialogTarget("add");
@@ -100,19 +146,29 @@ export function ExpenseDashboard() {
   }, []);
 
   useEffect(() => {
+    if (!activeGroupId) return;
+    const groupId = activeGroupId;
+    const isMainGroup = activeGroup?.isDefault === true;
     let active = true;
     async function load() {
       try {
-        const groupsResult = await listExpenseGroups(tripId);
-        const mainGroup = groupsResult.groups.find((group) => group.isDefault);
-        if (!mainGroup) {
-          throw new Error("This trip has no main expense group");
-        }
-        const expensesResult = await listExpenses(mainGroup.id);
+        // Splits and the "paid by" picker must offer this group's members, not
+        // the trip's — a trip member outside a private group is rejected as
+        // payer by the server.
+        const [expensesResult, memberIds] = await Promise.all([
+          listExpenses(groupId),
+          isMainGroup
+            ? Promise.resolve(null)
+            : getExpenseGroup(groupId).then(
+                (detail) => new Set(detail.members.map((member) => member.userId)),
+              ),
+        ]);
         if (!active) return;
+        setAllItems(null);
         setState({
           status: "ready",
-          groupId: mainGroup.id,
+          groupId,
+          memberIds,
           items: expensesResult.items,
           nextCursor: expensesResult.nextCursor,
         });
@@ -134,7 +190,7 @@ export function ExpenseDashboard() {
     return () => {
       active = false;
     };
-  }, [tripId, router]);
+  }, [activeGroupId, activeGroup?.isDefault, groupsRefreshKey, router]);
 
   // Computes the "total recorded" figure across every page, independent of the
   // visible (paginated) list — walked once per groupId, not re-triggered by loadMore.
@@ -186,8 +242,8 @@ export function ExpenseDashboard() {
     toast.success("Expense added");
     const enriched: ExpenseWithParticipants = {
       ...expense,
-      paidBy: participantFor(trip.members, expense.paidByUserId),
-      createdBy: participantFor(trip.members, expense.createdByUserId),
+      paidBy: participantFor(activeMembers, expense.paidByUserId),
+      createdBy: participantFor(activeMembers, expense.createdByUserId),
     };
     setAllItems((prev) => prev ? [enriched, ...prev] : prev);
     setState((prev) => {
@@ -206,7 +262,7 @@ export function ExpenseDashboard() {
     toast.success("Expense updated");
     const enriched: ExpenseWithParticipants = {
       ...updated,
-      paidBy: participantFor(trip.members, updated.paidByUserId),
+      paidBy: participantFor(activeMembers, updated.paidByUserId),
       createdBy: previous.createdBy,
     };
     setAllItems((prev) => prev?.map((item) => item.id === updated.id ? enriched : item) ?? prev);
@@ -234,6 +290,16 @@ export function ExpenseDashboard() {
       return next;
     });
     setBalancesRefreshKey((key) => key + 1);
+  }
+
+  if (state.status === "ready" && state.groupId !== activeGroupId) {
+    return (
+      <div className="flex flex-col gap-4">
+        <Skeleton className="h-9 w-48" />
+        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
   }
 
   if (state.status === "loading") {
@@ -278,6 +344,17 @@ export function ExpenseDashboard() {
   }
 
   const { items, nextCursor, groupId } = state;
+
+  // Trip members restricted to this group, so avatars, the "paid by" picker
+  // and the split preview all reflect who actually shares these expenses.
+  const activeMembers = state.memberIds
+    ? trip.members.filter((member) => state.memberIds!.has(member.userId))
+    : trip.members;
+  const canManageGroup =
+    activeGroup !== null &&
+    !activeGroup.isDefault &&
+    (activeGroup.createdByUserId === currentUserId ||
+      trip.members.some((m) => m.userId === currentUserId && m.permissions === "owner"));
   const listedItems = allItems ?? items;
   const filteredItems = listedItems.filter((expense) =>
     (categoryFilter === "all" || expense.category === categoryFilter) &&
@@ -297,12 +374,37 @@ export function ExpenseDashboard() {
       <PageHeader
         level="section"
         title="Expenses"
-        description="Everything the group has spent on this trip"
+        description={
+          activeGroup?.isDefault === false
+            ? "Private to this group's members"
+            : "Everything the group has spent on this trip"
+        }
         actions={
-          <Button type="button" variant="outline" onClick={() => setDialogTarget("add")}>
-            <Plus />
-            Add expense
-          </Button>
+          <>
+            {groups && activeGroupId && (
+              <GroupSwitcher
+                groups={groups}
+                activeGroupId={activeGroupId}
+                onSelect={selectGroup}
+                onCreate={() => setCreateGroupOpen(true)}
+              />
+            )}
+            {canManageGroup && (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label="Group settings"
+                onClick={() => setSettingsOpen(true)}
+              >
+                <Settings2 />
+              </Button>
+            )}
+            <Button type="button" onClick={() => setDialogTarget("add")}>
+              <Plus />
+              Add expense
+            </Button>
+          </>
         }
       />
 
@@ -332,9 +434,13 @@ export function ExpenseDashboard() {
           label="Expenses logged"
         />
         <StatCard
-          leading={<AvatarStack members={trip.members} max={3} size="sm" />}
-          value={<Badge variant="outline">Main group</Badge>}
-          label={`Split between ${trip.memberCount} ${trip.memberCount === 1 ? "person" : "people"}`}
+          leading={<AvatarStack members={activeMembers} max={3} size="sm" />}
+          value={
+            <Badge variant={activeGroup?.isDefault === false ? "default" : "outline"}>
+              {activeGroup?.name ?? "Main group"}
+            </Badge>
+          }
+          label={`Split between ${activeMembers.length} ${activeMembers.length === 1 ? "person" : "people"}`}
         />
       </div>
 
@@ -390,6 +496,35 @@ export function ExpenseDashboard() {
         )}
       </div>
 
+      <CreateGroupDialog
+        open={createGroupOpen}
+        onOpenChange={setCreateGroupOpen}
+        tripId={tripId}
+        members={trip.members.filter((m) => m.userId !== currentUserId)}
+        currentUserId={currentUserId}
+        onCreated={(group) => {
+          setGroupsRefreshKey((key) => key + 1);
+          selectGroup(group.id);
+        }}
+      />
+
+      {activeGroup && !activeGroup.isDefault && settingsOpen && (
+        <GroupSettingsDialog
+          key={activeGroup.id}
+          open
+          onOpenChange={setSettingsOpen}
+          groupId={activeGroup.id}
+          groupName={activeGroup.name}
+          tripMembers={trip.members}
+          onChanged={() => setGroupsRefreshKey((key) => key + 1)}
+          onRemoved={() => {
+            setSettingsOpen(false);
+            setGroupsRefreshKey((key) => key + 1);
+            if (mainGroupId) selectGroup(mainGroupId);
+          }}
+        />
+      )}
+
       <AddExpenseDialog
         key={dialogTarget === "closed" || dialogTarget === "add" ? dialogTarget : dialogTarget.id}
         open={dialogTarget !== "closed"}
@@ -397,7 +532,7 @@ export function ExpenseDashboard() {
           if (!open) setDialogTarget("closed");
         }}
         groupId={groupId}
-        members={trip.members}
+        members={activeMembers}
         currentUserId={currentUserId}
         editingExpense={dialogTarget !== "closed" && dialogTarget !== "add" ? dialogTarget : undefined}
         onCreated={handleCreated}

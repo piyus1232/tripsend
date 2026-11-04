@@ -79,6 +79,7 @@ export function MediaTile({
           src={item.url}
           alt={item.originalFilename}
           loading="lazy"
+          decoding="async"
           onLoad={() => setLoadedUrl(item.url)}
           className={cn("block size-full object-cover transition-opacity duration-150", loadedUrl === item.url ? "opacity-100" : "opacity-0")}
         />

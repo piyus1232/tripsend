@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, sum } from "drizzle-orm";
 import { db } from "@/db/client";
 import { expenseSettlements, expenseSplits, expenses, users } from "@/models";
-import { assertCanAccessMainGroup } from "@/services/expense.service";
+import { assertCanAccessGroup } from "@/services/expense-group.service";
 import { listCurrentGroupMemberIds } from "@/services/expense-group.service";
 import { calculateSuggestedTransfers, type SuggestedTransfer } from "@/services/debt-simplification.service";
 import { logger } from "@/utils/logger";
@@ -36,7 +36,7 @@ export async function getMainGroupBalances(
   groupId: string,
   requesterId: string,
 ): Promise<CurrencyBalances[]> {
-  await assertCanAccessMainGroup(groupId, requesterId);
+  await assertCanAccessGroup(groupId, requesterId);
 
   const activeScope = and(eq(expenses.expenseGroupId, groupId), isNull(expenses.deletedAt));
 

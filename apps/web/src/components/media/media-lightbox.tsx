@@ -53,7 +53,17 @@ export function MediaLightbox({
     >
       <DialogContent
         showCloseButton
-        className="flex h-screen w-screen max-w-none items-center justify-center rounded-none border-0 bg-black/95 p-0 ring-0 sm:max-w-none [&>button]:text-white [&>button]:hover:bg-white/10"
+        className={cn(
+          "inset-0 top-0 left-0 flex h-dvh w-screen max-w-none translate-x-0 translate-y-0",
+          "items-center justify-center rounded-none border-0 bg-black/95 p-0 ring-0 sm:max-w-none",
+          // Targeted at the close button only — the nav chevrons are also
+          // direct children, and a [&>button] variant would outrank their
+          // own top-1/2 and drag them to the corner.
+          "[&>[data-slot=dialog-close]]:top-[max(0.75rem,env(safe-area-inset-top))]",
+          "[&>[data-slot=dialog-close]]:right-[max(0.75rem,env(safe-area-inset-right))]",
+          "[&>[data-slot=dialog-close]]:size-10 [&>[data-slot=dialog-close]]:bg-black/40",
+          "[&>[data-slot=dialog-close]]:text-white [&>[data-slot=dialog-close]]:hover:bg-white/20",
+        )}
       >
         {index > 0 && (
           <Button
@@ -81,7 +91,7 @@ export function MediaLightbox({
           </Button>
         )}
 
-        <div className="absolute top-4 left-4 flex gap-2">
+        <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] left-[max(0.75rem,env(safe-area-inset-left))] flex gap-2">
           <Button
             type="button"
             variant="ghost"
@@ -104,15 +114,27 @@ export function MediaLightbox({
           </Button>
         </div>
 
-        <div className="flex max-h-[90vh] max-w-[90vw] items-center justify-center">
+        <div className="flex max-h-[82dvh] max-w-[92vw] items-center justify-center">
           {isVideo ? (
-            <video src={item.url} controls autoPlay className="max-h-[90vh] max-w-[90vw]" />
+            // No autoPlay: mobile blocks it with audio anyway, and kicking off
+            // a 200MB download the moment the dialog opens is a large part of
+            // why this locked up on a phone.
+            <video
+              src={item.url}
+              controls
+              playsInline
+              preload="metadata"
+              className="max-h-[82dvh] max-w-[92vw]"
+            />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element -- remote R2 presigned URL, not a static/known domain for next/image
             <img
               src={item.url}
               alt={item.originalFilename}
-              className="max-h-[90vh] max-w-[90vw] object-contain"
+              // Decoding a full-size original on the main thread is what makes
+              // the whole page freeze; async hands it to the compositor.
+              decoding="async"
+              className="max-h-[82dvh] max-w-[92vw] object-contain"
             />
           )}
         </div>

@@ -3,13 +3,19 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { expenseGroupMembers, expenseGroups, tripMembers } from "@/models";
 import {
+  addGroupMembers,
   assertCanAccessGroup,
   createExpenseGroup,
+  deleteExpenseGroup,
   ensureDefaultGroup,
   getExpenseGroup,
   listExpenseGroups,
+  removeGroupMember,
+  renameExpenseGroup,
+  setExpenseGroupArchived,
 } from "@/services/expense-group.service";
 import { joinViaInvite, generateInvite } from "@/services/invite.service";
+import { createExpense } from "@/services/expense.service";
 import { createTrip, leaveTrip, removeMember } from "@/services/trip.service";
 import { createTestUser } from "../helpers/test-auth";
 
@@ -424,5 +430,142 @@ describe("lifecycle", () => {
         ),
       );
     expect(oldPrivateMembership).toHaveLength(0);
+  });
+});
+
+async function tripWithPrivateGroup(name = "Managed") {
+  const owner = await createTestUser();
+  const mate = await createTestUser();
+  const outsider = await createTestUser();
+  const { trip } = await createTrip(owner.id, name + " Trip");
+  const [main] = await db
+    .select()
+    .from(expenseGroups)
+    .where(and(eq(expenseGroups.tripId, trip.id), eq(expenseGroups.isDefault, true)))
+    .limit(1);
+  for (const u of [mate, outsider]) {
+    await db.insert(tripMembers).values({ tripId: trip.id, userId: u.id, permissions: "member" });
+    await db.insert(expenseGroupMembers).values({ expenseGroupId: main!.id, tripId: trip.id, userId: u.id });
+  }
+  const { group } = await createExpenseGroup(trip.id, owner.id, name, [mate.id]);
+  return { owner, mate, outsider, trip, main: main!, group };
+}
+
+describe("renameExpenseGroup", () => {
+  it("renames a private group", async () => {
+    const { owner, group } = await tripWithPrivateGroup("Rename");
+    const updated = await renameExpenseGroup(group.id, owner.id, "  Bike   Crew  ");
+    expect(updated.name).toBe("Bike Crew");
+  });
+
+  it("refuses to rename the trip's main group", async () => {
+    const { owner, main } = await tripWithPrivateGroup("RenameMain");
+    await expect(renameExpenseGroup(main.id, owner.id, "Nope")).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("refuses a member who neither created the group nor owns the trip", async () => {
+    const { mate, group } = await tripWithPrivateGroup("RenameAuth");
+    await expect(renameExpenseGroup(group.id, mate.id, "Nope")).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe("addGroupMembers / removeGroupMember", () => {
+  it("adds a trip member and is idempotent", async () => {
+    const { owner, outsider, group } = await tripWithPrivateGroup("Add");
+    const members = await addGroupMembers(group.id, owner.id, [outsider.id]);
+    expect(members.map((m) => m.userId)).toContain(outsider.id);
+
+    const again = await addGroupMembers(group.id, owner.id, [outsider.id]);
+    expect(again.filter((m) => m.userId === outsider.id)).toHaveLength(1);
+  });
+
+  it("refuses someone who is not in the parent trip", async () => {
+    const { owner, group } = await tripWithPrivateGroup("AddStranger");
+    const stranger = await createTestUser();
+    await expect(addGroupMembers(group.id, owner.id, [stranger.id])).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+
+  it("removes a member without touching their historical splits", async () => {
+    const { owner, mate, group } = await tripWithPrivateGroup("Remove");
+    await createExpense(group.id, owner.id, {
+      description: "Shared cab",
+      amount: 1000,
+      currency: "INR",
+      category: "transport",
+      paidByUserId: owner.id,
+    });
+
+    await removeGroupMember(group.id, owner.id, mate.id);
+
+    const { members } = await getExpenseGroup(group.id, owner.id);
+    expect(members.map((m) => m.userId)).not.toContain(mate.id);
+
+    // Their 500 share survives, so the ledger still balances.
+    const { getMainGroupBalances } = await import("@/services/balance.service");
+    const balances = await getMainGroupBalances(group.id, owner.id);
+    const gone = balances[0]?.members.find((m) => m.userId === mate.id);
+    expect(gone?.netBalance).toBe(-500);
+    expect(gone?.isCurrentMember).toBe(false);
+  });
+
+  it("keeps at least one member", async () => {
+    const { owner, mate, group } = await tripWithPrivateGroup("LastMember");
+    await removeGroupMember(group.id, owner.id, mate.id);
+    await expect(removeGroupMember(group.id, owner.id, owner.id)).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+});
+
+describe("archive / delete", () => {
+  it("hides an archived group from the list unless asked for", async () => {
+    const { owner, trip, group } = await tripWithPrivateGroup("Archive");
+    await setExpenseGroupArchived(group.id, owner.id, true);
+
+    const visible = await listExpenseGroups(trip.id, owner.id);
+    expect(visible.map((g) => g.id)).not.toContain(group.id);
+
+    const all = await listExpenseGroups(trip.id, owner.id, true);
+    expect(all.map((g) => g.id)).toContain(group.id);
+
+    await setExpenseGroupArchived(group.id, owner.id, false);
+    const back = await listExpenseGroups(trip.id, owner.id);
+    expect(back.map((g) => g.id)).toContain(group.id);
+  });
+
+  it("deletes an empty private group", async () => {
+    const { owner, group } = await tripWithPrivateGroup("DeleteEmpty");
+    await deleteExpenseGroup(group.id, owner.id);
+    const [row] = await db.select().from(expenseGroups).where(eq(expenseGroups.id, group.id));
+    expect(row).toBeUndefined();
+  });
+
+  it("refuses to delete a group that holds financial history", async () => {
+    const { owner, group } = await tripWithPrivateGroup("DeleteFull");
+    const expense = await createExpense(group.id, owner.id, {
+      description: "Lunch",
+      amount: 200,
+      currency: "INR",
+      category: "food",
+      paidByUserId: owner.id,
+    });
+
+    await expect(deleteExpenseGroup(group.id, owner.id)).rejects.toMatchObject({ status: 409 });
+
+    // Still refused after a soft delete — the row is retained history, and the
+    // CASCADE would destroy it for good.
+    const { deleteExpense } = await import("@/services/expense.service");
+    await deleteExpense(expense.id, owner.id);
+    await expect(deleteExpenseGroup(group.id, owner.id)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("refuses to delete or archive the main group", async () => {
+    const { owner, main } = await tripWithPrivateGroup("DeleteMain");
+    await expect(deleteExpenseGroup(main.id, owner.id)).rejects.toMatchObject({ status: 400 });
+    await expect(setExpenseGroupArchived(main.id, owner.id, true)).rejects.toMatchObject({
+      status: 400,
+    });
   });
 });

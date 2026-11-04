@@ -226,9 +226,43 @@ describe("createExpense", () => {
     ).rejects.toMatchObject({ status: 404 });
   });
 
-  it("rejects creating an expense in a private (non-default) group", async () => {
+  it("splits a private group's expense among only that group's members", async () => {
     const owner = await createTestUser();
+    const inside = await createTestUser();
+    const outside = await createTestUser();
     const { trip } = await createTrip(owner.id, "Private Group Expense Trip");
+    const mainGroupId = await getDefaultGroupId(trip.id);
+    await addMainGroupMember(trip.id, mainGroupId, inside.id);
+    await addMainGroupMember(trip.id, mainGroupId, outside.id);
+
+    const { group: privateGroup } = await createExpenseGroup(trip.id, owner.id, "Just Us", [
+      inside.id,
+    ]);
+
+    const expense = await createExpense(privateGroup.id, owner.id, {
+      description: "Scooter rental",
+      amount: 300,
+      currency: "INR",
+      category: "transport",
+      paidByUserId: owner.id,
+    });
+
+    const splits = await db
+      .select()
+      .from(expenseSplits)
+      .where(eq(expenseSplits.expenseId, expense.id));
+
+    // "outside" is in the trip but not this group, so gets no share.
+    expect(splits.map((row) => row.userId).sort()).toEqual([owner.id, inside.id].sort());
+    expect(splits.every((row) => row.shareAmount === 150)).toBe(true);
+  });
+
+  it("rejects a payer who is in the trip but not in the private group", async () => {
+    const owner = await createTestUser();
+    const outside = await createTestUser();
+    const { trip } = await createTrip(owner.id, "Private Payer Trip");
+    const mainGroupId = await getDefaultGroupId(trip.id);
+    await addMainGroupMember(trip.id, mainGroupId, outside.id);
     const { group: privateGroup } = await createExpenseGroup(trip.id, owner.id, "Just Us", []);
 
     await expect(
@@ -237,7 +271,7 @@ describe("createExpense", () => {
         amount: 100,
         currency: "INR",
         category: "food",
-        paidByUserId: owner.id,
+        paidByUserId: outside.id,
       }),
     ).rejects.toMatchObject({ status: 400 });
 
@@ -350,14 +384,26 @@ describe("listExpenses / getExpense", () => {
     await expect(getExpense(expense.id, outsider.id)).rejects.toMatchObject({ status: 404 });
   });
 
-  it("rejects listing a private group's expenses through these endpoints", async () => {
+  it("keeps a private group's expenses out of the main group's list", async () => {
     const owner = await createTestUser();
     const { trip } = await createTrip(owner.id, "Private List Trip");
+    const mainGroupId = await getDefaultGroupId(trip.id);
     const { group: privateGroup } = await createExpenseGroup(trip.id, owner.id, "Private", []);
 
-    await expect(listExpenses(privateGroup.id, owner.id, undefined)).rejects.toMatchObject({
-      status: 400,
+    await createExpense(privateGroup.id, owner.id, {
+      description: "Private dinner",
+      amount: 500,
+      currency: "INR",
+      category: "food",
+      paidByUserId: owner.id,
     });
+
+    const privateList = await listExpenses(privateGroup.id, owner.id, undefined);
+    expect(privateList.items).toHaveLength(1);
+    expect(privateList.items[0]?.description).toBe("Private dinner");
+
+    const mainList = await listExpenses(mainGroupId, owner.id, undefined);
+    expect(mainList.items).toHaveLength(0);
   });
 
   it("returns a 404 for a non-existent expense", async () => {
