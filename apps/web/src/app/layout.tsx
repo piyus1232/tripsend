@@ -21,7 +21,7 @@ export const metadata: Metadata = {
   description: "Plan trips with friends, then keep every photo and memory together.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html
       lang="en"
