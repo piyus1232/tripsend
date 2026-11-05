@@ -11,7 +11,7 @@ import {
   unfavoriteMediaHandler,
 } from "@/controllers/media.controller";
 import { requireAuth } from "@/middleware/auth.middleware";
-import { MAX_BATCH_SIZE } from "@/types";
+import { MAX_BATCH_SIZE, MAX_VIDEO_SIZE_BYTES } from "@/types";
 
 export const mediaRoutes = new Elysia({ prefix: "/trips" })
   .use(requireAuth)
@@ -22,12 +22,14 @@ export const mediaRoutes = new Elysia({ prefix: "/trips" })
     body: t.Object({
       files: t.Array(
         t.Object({
-          clientFileId: t.String({ minLength: 1 }),
-          filename: t.String({ minLength: 1 }),
-          mimeType: t.String({ minLength: 1 }),
-          size: t.Number({ minimum: 1 }),
+          clientFileId: t.String({ minLength: 1, maxLength: 128 }),
+          filename: t.String({ minLength: 1, maxLength: 255 }),
+          mimeType: t.String({ minLength: 1, maxLength: 128 }),
+          // Loosely bounded by the largest supported type (video); the service
+          // layer re-checks against the exact per-type limit (image vs video).
+          size: t.Integer({ minimum: 1, maximum: MAX_VIDEO_SIZE_BYTES }),
         }),
-        { minItems: 1 },
+        { minItems: 1, maxItems: MAX_BATCH_SIZE },
       ),
     }),
   })

@@ -11,6 +11,7 @@ import { MemberPicker } from "@/components/expenses/member-picker";
 import { ApiError } from "@/lib/api/client";
 import { createExpenseGroup, type ExpenseGroup } from "@/lib/api/expense-group";
 import type { TripMemberWithUser } from "@/lib/api/trips";
+import { expenseGroupNameSchema } from "@/lib/validations/expense-group";
 
 export function CreateGroupDialog({
   open,
@@ -54,13 +55,17 @@ export function CreateGroupDialog({
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (!name.trim()) return;
+    const validation = expenseGroupNameSchema.safeParse(name);
+    if (!validation.success) {
+      setError(validation.error.issues[0]?.message ?? "Invalid group name");
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
     try {
       // The server always adds the creator, so they're never in `selected`.
-      const { group } = await createExpenseGroup(tripId, name.trim(), [...selected]);
+      const { group } = await createExpenseGroup(tripId, validation.data, [...selected]);
       onCreated(group);
       handleOpenChange(false);
     } catch (err) {

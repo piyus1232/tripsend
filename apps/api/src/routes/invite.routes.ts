@@ -6,6 +6,6 @@ export const inviteRoutes = new Elysia({ prefix: "/invites" })
   .use(requireAuth)
   .post("/join", joinViaInviteHandler, {
     body: t.Object({
-      token: t.String({ minLength: 1 }),
+      token: t.String({ minLength: 1, maxLength: 256 }),
     }),
   });

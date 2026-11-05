@@ -3,10 +3,10 @@ import { cn } from "@/lib/utils";
 
 const TONES = {
   teal: "bg-primary/10 text-primary",
-  indigo: "bg-muted text-muted-foreground",
-  sky: "bg-muted text-muted-foreground",
-  amber: "bg-muted text-muted-foreground",
-  pink: "bg-muted text-muted-foreground",
+  indigo: "bg-chart-2/10 text-chart-2",
+  sky: "bg-chart-3/10 text-chart-3",
+  amber: "bg-warning text-warning-foreground",
+  pink: "bg-favorite text-favorite-foreground",
 } as const;
 
 /** Icon chip + value + label. The stat row on trip overview and expenses. */

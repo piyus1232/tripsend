@@ -1,18 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { CATEGORY_LABEL } from "@/components/expenses/expense-category";
+import { CATEGORY_CHART_COLOR, CATEGORY_LABEL } from "@/components/expenses/expense-category";
 import type { ExpenseCategory, ExpenseWithParticipants } from "@/lib/api/expense";
 import { formatMoney } from "@/lib/format";
-
-const COLORS: Record<ExpenseCategory, string> = {
-  food: "#FB923C",
-  accommodation: "#38BDF8",
-  transport: "#60A5FA",
-  activities: "#A78BFA",
-  shopping: "#F472B6",
-  other: "#94A3B8",
-};
 
 export function SpendingChart({ expenses }: { expenses: ExpenseWithParticipants[] }) {
   const currencies = Array.from(new Set(expenses.map((expense) => expense.currency)));
@@ -28,7 +19,7 @@ export function SpendingChart({ expenses }: { expenses: ExpenseWithParticipants[
     (result, [category, amount]) => {
       const end = result.offset + amount / total * 100;
       return {
-        stops: [...result.stops, `${COLORS[category]} ${result.offset}% ${end}%`],
+        stops: [...result.stops, `${CATEGORY_CHART_COLOR[category]} ${result.offset}% ${end}%`],
         offset: end,
       };
     },
@@ -50,7 +41,7 @@ export function SpendingChart({ expenses }: { expenses: ExpenseWithParticipants[
         </div>
         <div className="grid grid-cols-2 gap-3 text-xs">
           {Array.from(amounts, ([category, amount]) => <div key={category} className="flex min-w-0 items-center gap-2">
-            <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: COLORS[category] }} />
+            <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: CATEGORY_CHART_COLOR[category] }} />
             <span className="truncate text-muted-foreground">{CATEGORY_LABEL[category]}</span>
             <span className="ml-auto font-medium text-foreground">{Math.round(amount / total * 100)}%</span>
           </div>)}

@@ -22,6 +22,7 @@ import { createExpense, EXPENSE_CATEGORIES, updateExpense, type Expense, type Ex
 import { DEFAULT_CURRENCY, SUPPORTED_CURRENCIES } from "@/lib/currencies";
 import { formatMoney } from "@/lib/format";
 import { calculateEqualSplits } from "@/lib/split";
+import { expenseFormSchema } from "@/lib/validations/expense";
 import type { TripMemberWithUser } from "@/lib/api/trips";
 
 function todayIsoDate(): string {
@@ -84,7 +85,24 @@ export function AddExpenseDialog({
     onOpenChange(next);
   }
 
-  const amountMinorUnits = Math.round(Number(amount) * 100);
+  // Number(amount) silently loses precision past Number.MAX_SAFE_INTEGER, so
+  // an absurdly long input (e.g. 30 digits) turns into a corrupted float that
+  // would otherwise sail through a naive >0/isFinite check and produce a
+  // garbage split preview. The amountMinorUnits.max() rule below is what
+  // actually rejects it — Number.isInteger/isFinite still both say "yes" for
+  // that corrupted float, since the float itself is a valid (huge) number.
+  const rawAmountMinorUnits = Math.round(Number(amount) * 100);
+
+  const validation = expenseFormSchema.safeParse({
+    description,
+    amountMinorUnits: rawAmountMinorUnits,
+    currency,
+    category,
+    paidByUserId,
+    expenseDate,
+  });
+  const fieldErrors = validation.success ? null : validation.error.flatten().fieldErrors;
+  const amountMinorUnits = validation.success ? validation.data.amountMinorUnits : Number.NaN;
 
   // Create: split preview covers every current Main group member. Edit: the
   // amount-change preview must cover the expense's ORIGINAL stored
@@ -100,27 +118,21 @@ export function AddExpenseDialog({
       ? calculateEqualSplits(amountMinorUnits, splitParticipants.map((p) => p.userId))
       : null;
 
-  const canSubmit =
-    description.trim().length > 0 &&
-    amount.trim().length > 0 &&
-    Number.isFinite(amountMinorUnits) &&
-    amountMinorUnits > 0 &&
-    paidByUserId.length > 0 &&
-    !submitting;
+  const canSubmit = validation.success && !submitting;
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (!canSubmit) return;
+    if (!validation.success) return;
 
     setSubmitting(true);
     try {
       const input = {
-        description: description.trim(),
-        amount: amountMinorUnits,
-        currency,
-        category,
-        paidByUserId,
-        expenseDate,
+        description: validation.data.description,
+        amount: validation.data.amountMinorUnits,
+        currency: validation.data.currency,
+        category: validation.data.category,
+        paidByUserId: validation.data.paidByUserId,
+        expenseDate: validation.data.expenseDate,
       };
       if (editingExpense) {
         const expense = await updateExpense(editingExpense.id, input);
@@ -156,7 +168,11 @@ export function AddExpenseDialog({
               placeholder="Dinner at the beach shack"
               autoFocus
               disabled={submitting}
+              aria-invalid={Boolean(description.length > 0 && fieldErrors?.description)}
             />
+            {description.length > 0 && fieldErrors?.description && (
+              <p className="text-xs text-destructive">{fieldErrors.description[0]}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -172,7 +188,11 @@ export function AddExpenseDialog({
                 onChange={(e) => setAmount(e.target.value)}
                 placeholder="0.00"
                 disabled={submitting}
+                aria-invalid={Boolean(amount.trim() && fieldErrors?.amountMinorUnits)}
               />
+              {amount.trim().length > 0 && fieldErrors?.amountMinorUnits && (
+                <p className="text-xs text-destructive">{fieldErrors.amountMinorUnits[0]}</p>
+              )}
             </div>
             <div className="flex flex-col gap-1.5">
               <Label>Currency</Label>

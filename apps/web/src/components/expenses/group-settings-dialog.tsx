@@ -22,6 +22,7 @@ import {
   type ExpenseGroupMember,
 } from "@/lib/api/expense-group";
 import type { TripMemberWithUser } from "@/lib/api/trips";
+import { expenseGroupNameSchema } from "@/lib/validations/expense-group";
 import { avatarColorFor } from "@/lib/avatar-color";
 import { initialsFor } from "@/lib/initials";
 import { cn } from "@/lib/utils";
@@ -108,13 +109,18 @@ export function GroupSettingsDialog({
                 type="button"
                 variant="outline"
                 disabled={busy !== null || !name.trim() || name.trim() === groupName}
-                onClick={() =>
+                onClick={() => {
+                  const validation = expenseGroupNameSchema.safeParse(name);
+                  if (!validation.success) {
+                    setError(validation.error.issues[0]?.message ?? "Invalid group name");
+                    return;
+                  }
                   run("rename", async () => {
-                    await renameExpenseGroup(groupId, name.trim());
+                    await renameExpenseGroup(groupId, validation.data);
                     toast.success("Group renamed");
                     onChanged();
-                  })
-                }
+                  });
+                }}
               >
                 {busy === "rename" && <Loader2 className="animate-spin" />}
                 Save

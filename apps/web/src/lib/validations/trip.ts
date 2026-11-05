@@ -17,3 +17,10 @@ export const createTripSchema = z.object({
 });
 
 export type CreateTripInput = z.infer<typeof createTripSchema>;
+
+// Mirrors apps/api/src/routes/trip.routes.ts's name field on PATCH /:tripId.
+export const renameTripSchema = z
+  .string()
+  .trim()
+  .min(1, "Trip name is required")
+  .max(100, "Trip name must be 100 characters or fewer");

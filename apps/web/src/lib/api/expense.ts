@@ -11,6 +11,11 @@ export const EXPENSE_CATEGORIES = [
 
 export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 
+// Mirrors apps/api/src/types/expense.types.ts — no shared package between
+// web/api, so keep these two in sync by hand.
+export const MAX_EXPENSE_AMOUNT_MINOR_UNITS = 100_000_000;
+export const MAX_EXPENSE_DESCRIPTION_LENGTH = 200;
+
 export interface ExpenseParticipant {
   userId: string;
   name: string | null;

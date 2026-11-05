@@ -13,7 +13,7 @@ import { EXPENSE_CATEGORIES, MAX_EXPENSE_AMOUNT_MINOR_UNITS, MAX_EXPENSE_DESCRIP
 const expenseBody = t.Object({
   description: t.String({ minLength: 1, maxLength: MAX_EXPENSE_DESCRIPTION_LENGTH }),
   amount: t.Integer({ minimum: 1, maximum: MAX_EXPENSE_AMOUNT_MINOR_UNITS }),
-  currency: t.String({ minLength: 3, maxLength: 3 }),
+  currency: t.String({ pattern: "^[A-Z]{3}$" }),
   category: t.Union(EXPENSE_CATEGORIES.map((category) => t.Literal(category))),
   paidByUserId: t.String({ format: "uuid" }),
   expenseDate: t.Optional(t.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })),
@@ -32,7 +32,7 @@ export const expenseRoutes = new Elysia()
       groupId: t.String({ format: "uuid" }),
     }),
     query: t.Object({
-      cursor: t.Optional(t.String()),
+      cursor: t.Optional(t.String({ maxLength: 512 })),
     }),
   })
   .get("/expenses/:expenseId", getExpenseHandler, {

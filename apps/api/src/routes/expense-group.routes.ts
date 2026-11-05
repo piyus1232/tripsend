@@ -28,7 +28,7 @@ export const expenseGroupRoutes = new Elysia()
       tripId: t.String({ format: "uuid" }),
     }),
     query: t.Object({
-      includeArchived: t.Optional(t.String()),
+      includeArchived: t.Optional(t.Union([t.Literal("true"), t.Literal("false")])),
     }),
   })
   .get("/expense-groups/:groupId", getExpenseGroupHandler, {

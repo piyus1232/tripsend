@@ -158,8 +158,15 @@ export function CreateTripForm() {
                   aria-label={`${cover.label} cover`}
                   aria-pressed={selectedGradient === key && !coverFile}
                   onClick={() => { setValue("coverGradient", key); setSelectedGradient(key); setCoverFile(null); setCoverPreview(null); }}
-                  className={`h-14 rounded-lg border-2 transition-colors duration-150 ${cover.className} ${selectedGradient === key && !coverFile ? "border-primary" : "border-transparent hover:border-white/50"}`}
-                />
+                  className={`relative h-14 overflow-hidden rounded-lg border-2 transition-colors duration-150 ${cover.className} ${selectedGradient === key && !coverFile ? "border-primary" : "border-transparent hover:border-white/50"}`}
+                >
+                  {/* Small preview of the same route texture TripHero shows for this gradient, so the swatch isn't just a flat color chip. */}
+                  <svg viewBox="0 0 100 56" aria-hidden="true" className="absolute inset-0 size-full text-white/20">
+                    <path d="M-10 48c30-20 50 10 70-5s30-25 50-15" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+                    <circle cx="-10" cy="48" r="2" fill="currentColor" />
+                    <circle cx="110" cy="28" r="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  </svg>
+                </button>
               ))}
             </div>
             <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-sm text-muted-foreground transition-colors hover:border-primary hover:text-foreground">

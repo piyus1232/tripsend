@@ -1,8 +1,9 @@
 "use client";
 
-import { ArrowRight, CheckCircle2, Loader2, Scale, Undo2 } from "lucide-react";
+import { CheckCircle2, Loader2, Scale, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { RouteLine } from "@/components/brand/route-line";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -106,7 +107,7 @@ function SuggestedTransferRow({
     <>
       <p className="flex items-center gap-1.5 text-sm text-foreground">
         <span className="truncate">{from?.name ?? from?.email ?? "Someone"}</span>
-        <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
+        <RouteLine className="w-10 shrink-0 text-muted-foreground" state="pending" />
         <span className="truncate">{to?.name ?? to?.email ?? "someone"}</span>
         <span className="ml-auto shrink-0 font-medium">{formatMoney(transfer.amount, currency)}</span>
         {canMarkAsPaid && (
@@ -163,7 +164,8 @@ function SettlementHistoryRow({
   }
 
   return (
-    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <RouteLine className="w-6 shrink-0" state="complete" />
       <span className="truncate">
         {settlement.from.name ?? settlement.from.email} paid {settlement.to.name ?? settlement.to.email}{" "}
         {formatMoney(settlement.amount, settlement.currency)} · {formatDate(settlement.createdAt)}

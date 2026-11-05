@@ -12,7 +12,7 @@ export const notificationRoutes = new Elysia({ prefix: "/notifications" })
   .use(requireAuth)
   .get("/", listNotificationsHandler, {
     query: t.Object({
-      cursor: t.Optional(t.String()),
+      cursor: t.Optional(t.String({ maxLength: 512 })),
     }),
   })
   .get("/unread-count", unreadCountHandler)

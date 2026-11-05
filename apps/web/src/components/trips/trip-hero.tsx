@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { RouteLine } from "@/components/brand/route-line";
 import { AvatarStack } from "@/components/members/avatar-stack";
 import { TripActionsMenu } from "@/components/trips/trip-actions-menu";
 import { useReadyTrip, useTrip } from "@/components/trips/trip-provider";
@@ -57,27 +58,40 @@ export function TripHero() {
         // eslint-disable-next-line @next/next/no-img-element -- short-lived presigned trip media URL
         <img src={coverUrl} alt="" className="absolute inset-0 size-full object-cover" />
       )}
+      {/* Route-pattern texture for the no-cover-photo fallback — several open
+          flight-path arcs in the same curve language as the logo, rather than
+          a single flat wave, so an un-photographed trip still reads as "a
+          journey" instead of a generic gradient. */}
       <svg
         width="100%"
         height="100%"
         viewBox="0 0 1200 220"
         preserveAspectRatio="none"
         aria-hidden="true"
-        className="absolute inset-0 opacity-50"
+        className="absolute inset-0 text-white/20"
       >
-        <path
-          d="M0 160c100-30 200 30 300 0s200-30 300 0 200-30 300 0 200-30 300 0v60H0z"
-          fill="#14B8A6"
-        />
+        <path d="M-40 190c220-90 420 40 640-30s380-110 640-10" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" />
+        <path d="M-20 90c260 70 480-60 740 10s340 90 540 20" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" className="opacity-60" />
+        <path d="M100 230c200-120 460-40 660-130s360-40 480 20" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" className="opacity-40" />
+        <circle cx="-40" cy="190" r="4" fill="currentColor" />
+        <circle cx="600" cy="100" r="4" fill="none" stroke="currentColor" strokeWidth="2" />
+        <circle cx="-20" cy="90" r="4" fill="currentColor" className="opacity-60" />
+        <circle cx="1240" cy="110" r="4" fill="none" stroke="currentColor" strokeWidth="2" className="opacity-60" />
       </svg>
       <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(15,118,110,0)_0%,rgba(11,15,20,0.45)_100%)]" />
 
       <div className="relative z-10 flex min-h-[220px] w-full max-w-[1440px] flex-col justify-end gap-5 px-4 py-8 sm:flex-row sm:items-end sm:justify-between sm:px-6 lg:px-8">
         <div className="flex min-w-0 flex-col gap-3 sm:flex-1">
-          <span className="inline-flex h-6 w-fit items-center gap-1.5 rounded-full bg-white/20 px-2.5 text-xs font-semibold text-white capitalize">
-            <span className="size-1.5 rounded-full bg-white" />
-            {trip.status}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <RouteLine
+              variant="arc"
+              state={trip.status === "active" ? "pending" : "complete"}
+              className="size-5 text-white/70"
+            />
+            <span className="inline-flex h-6 w-fit items-center rounded-full bg-white/20 px-2.5 text-xs font-semibold text-white capitalize">
+              {trip.status}
+            </span>
+          </div>
           <h1 className="break-words text-[30px] font-semibold leading-tight tracking-tight text-white">
             {trip.name}
           </h1>

@@ -25,6 +25,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { ApiError } from "@/lib/api/client";
 import { deleteTrip, leaveTrip, renameTrip, updateTripDetails, type Trip } from "@/lib/api/trips";
+import { renameTripSchema } from "@/lib/validations/trip";
 
 export function TripActionsMenu({
   tripId,
@@ -56,11 +57,15 @@ export function TripActionsMenu({
 
   async function handleRename(event: React.FormEvent) {
     event.preventDefault();
-    if (!nameInput.trim()) return;
+    const validation = renameTripSchema.safeParse(nameInput);
+    if (!validation.success) {
+      toast.error(validation.error.issues[0]?.message ?? "Invalid trip name");
+      return;
+    }
 
     setRenaming(true);
     try {
-      const updated = await renameTrip(tripId, nameInput);
+      const updated = await renameTrip(tripId, validation.data);
       onRenamed(updated.name);
       setRenameOpen(false);
     } catch (err) {
