@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull, sum } from "drizzle-orm";
-import { db } from "@/db/client";
+import { db, type DbExecutor } from "@/db/client";
 import { expenseSettlements, expenseSplits, expenses, users } from "@/models";
 import { assertCanAccessGroup } from "@/services/expense-group.service";
 import { listCurrentGroupMemberIds } from "@/services/expense-group.service";
@@ -35,20 +35,24 @@ function ascendingUserId(a: { userId: string }, b: { userId: string }): number {
 export async function getMainGroupBalances(
   groupId: string,
   requesterId: string,
+  // Defaults to the pool, but recordSettlement passes its transaction here so
+  // the balance read and the settlement insert see a single consistent
+  // snapshot under SERIALIZABLE isolation — see settlement.service.ts.
+  executor: DbExecutor = db,
 ): Promise<CurrencyBalances[]> {
-  await assertCanAccessGroup(groupId, requesterId);
+  await assertCanAccessGroup(groupId, requesterId, executor);
 
   const activeScope = and(eq(expenses.expenseGroupId, groupId), isNull(expenses.deletedAt));
 
   // Two bounded aggregate queries, independent of how many expenses or
   // participants exist — not one query per member.
-  const paidRows = await db
+  const paidRows = await executor
     .select({ userId: expenses.paidByUserId, currency: expenses.currency, total: sum(expenses.amount) })
     .from(expenses)
     .where(activeScope)
     .groupBy(expenses.paidByUserId, expenses.currency);
 
-  const shareRows = await db
+  const shareRows = await executor
     .select({ userId: expenseSplits.userId, currency: expenses.currency, total: sum(expenseSplits.shareAmount) })
     .from(expenseSplits)
     .innerJoin(expenses, eq(expenses.id, expenseSplits.expenseId))
@@ -63,19 +67,19 @@ export async function getMainGroupBalances(
   // activity (recordSettlement validates against live expense-derived
   // balances), so these never introduce a currency the two queries above
   // didn't already surface — just two more bounded aggregates.
-  const settlementsSentRows = await db
+  const settlementsSentRows = await executor
     .select({ userId: expenseSettlements.fromUserId, currency: expenseSettlements.currency, total: sum(expenseSettlements.amount) })
     .from(expenseSettlements)
     .where(eq(expenseSettlements.expenseGroupId, groupId))
     .groupBy(expenseSettlements.fromUserId, expenseSettlements.currency);
 
-  const settlementsReceivedRows = await db
+  const settlementsReceivedRows = await executor
     .select({ userId: expenseSettlements.toUserId, currency: expenseSettlements.currency, total: sum(expenseSettlements.amount) })
     .from(expenseSettlements)
     .where(eq(expenseSettlements.expenseGroupId, groupId))
     .groupBy(expenseSettlements.toUserId, expenseSettlements.currency);
 
-  const currentMemberIds = new Set(await listCurrentGroupMemberIds(db, groupId));
+  const currentMemberIds = new Set(await listCurrentGroupMemberIds(executor, groupId));
 
   const byCurrency = new Map<
     string,
@@ -106,7 +110,7 @@ export async function getMainGroupBalances(
   for (const currencyMap of byCurrency.values()) {
     for (const userId of currencyMap.keys()) allUserIds.add(userId);
   }
-  const userRows = await db
+  const userRows = await executor
     .select({ id: users.id, name: users.name, email: users.email })
     .from(users)
     .where(inArray(users.id, [...allUserIds]));

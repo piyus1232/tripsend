@@ -1,6 +1,6 @@
 import { alias } from "drizzle-orm/pg-core";
 import { and, desc, eq } from "drizzle-orm";
-import { db } from "@/db/client";
+import { db, isSerializationFailure } from "@/db/client";
 import { expenseSettlements, trips, users } from "@/models";
 import type { ExpenseSettlementRow } from "@/models";
 import { getMainGroupBalances } from "@/services/balance.service";
@@ -66,6 +66,9 @@ export async function recordSettlement(
   requesterId: string,
   input: RecordSettlementInput,
 ): Promise<SettlementEntry> {
+  // Membership check first, same as every other group-scoped service — a
+  // non-member gets a 404 (the group doesn't appear to exist to them) rather
+  // than a 403 that would confirm the group's existence.
   const group = await assertCanAccessGroup(groupId, requesterId);
 
   if (requesterId !== input.fromUserId && requesterId !== input.toUserId) {
@@ -83,72 +86,108 @@ export async function recordSettlement(
     throw new InvalidSettlementError("Unsupported currency code");
   }
 
-  // Re-derive live balances rather than trusting anything client-supplied —
-  // a settlement is only valid if the payer is genuinely a debtor and the
-  // recipient genuinely a creditor for at least this amount, right now.
-  const balances = await getMainGroupBalances(groupId, requesterId);
-  const currencyGroup = balances.find((group) => group.currency === currency);
-  const payer = currencyGroup?.members.find((member) => member.userId === input.fromUserId);
-  const recipient = currencyGroup?.members.find((member) => member.userId === input.toUserId);
-
-  if (!payer || !recipient) {
-    throw new InvalidSettlementError("Both users must have an existing balance in this currency");
-  }
-  if (payer.netBalance >= 0) {
-    throw new InvalidSettlementError("The payer does not currently owe money in this currency");
-  }
-  if (recipient.netBalance <= 0) {
-    throw new InvalidSettlementError("The recipient is not currently owed money in this currency");
-  }
-
-  const maxSettleable = Math.min(-payer.netBalance, recipient.netBalance);
-  if (input.amount > maxSettleable) {
-    throw new InvalidSettlementError("Amount exceeds what is currently owed between these two users");
-  }
-
-  const [trip] = await db.select({ name: trips.name }).from(trips).where(eq(trips.id, group.tripId)).limit(1);
-  const [fromDisplayName, toDisplayName] = await Promise.all([
-    getDisplayName(input.fromUserId),
-    getDisplayName(input.toUserId),
-  ]);
-  // The counterparty — whichever party did NOT click "mark as paid" — is the
-  // only one who needs to find out; the actor already knows what they just did,
-  // and nobody else's balance changes from a settlement between these two.
-  const counterpartyId = requesterId === input.fromUserId ? input.toUserId : input.fromUserId;
-
-  const { settlementId, notifications } = await db.transaction(async (tx) => {
-    const [row] = await tx
-      .insert(expenseSettlements)
-      .values({
-        expenseGroupId: groupId,
-        fromUserId: input.fromUserId,
-        toUserId: input.toUserId,
-        amount: input.amount,
-        currency,
-        recordedByUserId: requesterId,
-      })
-      .returning();
-
-    if (!row) {
-      throw new Error("Failed to record settlement");
+  // The balance read and the settlement insert must see one consistent
+  // snapshot — otherwise two concurrent "mark as paid" clicks can both read
+  // "₹500 owed", both pass the maxSettleable check, and both insert, settling
+  // ₹1000 against a ₹500 debt. SERIALIZABLE isolation makes Postgres abort
+  // the loser of that race instead of letting it silently double-settle; we
+  // retry the loser a few times since a conflict here just means "the other
+  // request already covered this, re-read and decide again."
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      return await attemptRecordSettlement(groupId, requesterId, input, currency, group.tripId);
+    } catch (err) {
+      if (isSerializationFailure(err) && attempt < MAX_ATTEMPTS) continue;
+      if (isSerializationFailure(err)) {
+        throw new InvalidSettlementError(
+          "This settlement conflicts with another change that just happened — please try again.",
+        );
+      }
+      throw err;
     }
+  }
+  throw new Error("unreachable");
+}
 
-    const created = await createNotifications(tx, {
-      recipientUserIds: [counterpartyId],
-      type: "expense_settled",
-      actorUserId: requesterId,
-      tripId: group.tripId,
-      payload: {
-        tripName: trip?.name,
-        fromDisplayName,
-        toDisplayName,
-        amount: input.amount,
-        currency,
-      },
-    });
+async function attemptRecordSettlement(
+  groupId: string,
+  requesterId: string,
+  input: RecordSettlementInput,
+  currency: string,
+  tripId: string,
+): Promise<SettlementEntry> {
+  const { settlementId, notifications } = await db.transaction(
+    async (tx) => {
+      // Re-derive live balances rather than trusting anything client-supplied
+      // — a settlement is only valid if the payer is genuinely a debtor and
+      // the recipient genuinely a creditor for at least this amount, right
+      // now, inside this same transaction.
+      const balances = await getMainGroupBalances(groupId, requesterId, tx);
+      const currencyGroup = balances.find((group) => group.currency === currency);
+      const payer = currencyGroup?.members.find((member) => member.userId === input.fromUserId);
+      const recipient = currencyGroup?.members.find((member) => member.userId === input.toUserId);
 
-    return { settlementId: row.id, notifications: created };
-  });
+      if (!payer || !recipient) {
+        throw new InvalidSettlementError("Both users must have an existing balance in this currency");
+      }
+      if (payer.netBalance >= 0) {
+        throw new InvalidSettlementError("The payer does not currently owe money in this currency");
+      }
+      if (recipient.netBalance <= 0) {
+        throw new InvalidSettlementError("The recipient is not currently owed money in this currency");
+      }
+
+      const maxSettleable = Math.min(-payer.netBalance, recipient.netBalance);
+      if (input.amount > maxSettleable) {
+        throw new InvalidSettlementError("Amount exceeds what is currently owed between these two users");
+      }
+
+      const [trip] = await tx.select({ name: trips.name }).from(trips).where(eq(trips.id, tripId)).limit(1);
+      const [fromDisplayName, toDisplayName] = await Promise.all([
+        getDisplayName(input.fromUserId),
+        getDisplayName(input.toUserId),
+      ]);
+      // The counterparty — whichever party did NOT click "mark as paid" — is
+      // the only one who needs to find out; the actor already knows what
+      // they just did, and nobody else's balance changes from a settlement
+      // between these two.
+      const counterpartyId = requesterId === input.fromUserId ? input.toUserId : input.fromUserId;
+
+      const [row] = await tx
+        .insert(expenseSettlements)
+        .values({
+          expenseGroupId: groupId,
+          fromUserId: input.fromUserId,
+          toUserId: input.toUserId,
+          amount: input.amount,
+          currency,
+          recordedByUserId: requesterId,
+        })
+        .returning();
+
+      if (!row) {
+        throw new Error("Failed to record settlement");
+      }
+
+      const created = await createNotifications(tx, {
+        recipientUserIds: [counterpartyId],
+        type: "expense_settled",
+        actorUserId: requesterId,
+        tripId,
+        payload: {
+          tripName: trip?.name,
+          fromDisplayName,
+          toDisplayName,
+          amount: input.amount,
+          currency,
+        },
+      });
+
+      return { settlementId: row.id, notifications: created };
+    },
+    { isolationLevel: "serializable" },
+  );
 
   for (const notification of notifications) {
     publishNotification(notification.recipientUserId, notification);

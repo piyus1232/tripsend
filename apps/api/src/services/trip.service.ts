@@ -1,7 +1,7 @@
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { and, asc, count, desc, eq, inArray, isNull, sum } from "drizzle-orm";
-import { db } from "@/db/client";
+import { db, isSerializationFailure } from "@/db/client";
 import { expenseGroupMembers, expenseGroups, expenses, tripMedia, tripMembers, trips, users } from "@/models";
 import { ensureDefaultGroup } from "@/services/expense-group.service";
 import { deleteAllMediaObjectsForTrip } from "@/services/media.service";
@@ -252,13 +252,7 @@ export async function updateTripDetails(
   details: TripDetailsInput,
 ): Promise<TripRow> {
   await requireOwnership(tripId, requesterId);
-  const [current] = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
-  if (!current) throw new NotFoundError("Trip not found");
-  validateTripDetails({
-    ...details,
-    startDate: details.startDate === undefined ? current.startDate : details.startDate,
-    endDate: details.endDate === undefined ? current.endDate : details.endDate,
-  });
+
   if (details.coverMediaId) {
     const [cover] = await db
       .select({ id: tripMedia.id, mimeType: tripMedia.mimeType })
@@ -269,17 +263,55 @@ export async function updateTripDetails(
       throw new InvalidTripError("Cover image must be an uploaded trip photo");
     }
   }
-  const [updated] = await db
-    .update(trips)
-    .set({
-      ...details,
-      destination: details.destination === undefined ? undefined : details.destination?.trim() || null,
-      updatedAt: new Date(),
-    })
-    .where(eq(trips.id, tripId))
-    .returning();
-  if (!updated) throw new NotFoundError("Trip not found");
-  return updated;
+
+  // The current-state read (to fill in whichever of startDate/endDate this
+  // call didn't touch) and the write must see one consistent snapshot —
+  // otherwise two concurrent requests that each change only ONE of the two
+  // dates can both validate cleanly against the OLD value of the field they
+  // didn't touch, and both write, landing the trip with endDate before
+  // startDate even though neither request was individually invalid.
+  // SERIALIZABLE isolation makes Postgres detect this exact "write skew"
+  // pattern and abort the loser; we retry it against the now-current state.
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      return await attemptUpdateTripDetails(tripId, details);
+    } catch (err) {
+      if (isSerializationFailure(err) && attempt < MAX_ATTEMPTS) continue;
+      if (isSerializationFailure(err)) {
+        throw new InvalidTripError("This change conflicts with another change that just happened — please try again.");
+      }
+      throw err;
+    }
+  }
+  throw new Error("unreachable");
+}
+
+async function attemptUpdateTripDetails(tripId: string, details: TripDetailsInput): Promise<TripRow> {
+  return db.transaction(
+    async (tx) => {
+      const [current] = await tx.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+      if (!current) throw new NotFoundError("Trip not found");
+      validateTripDetails({
+        ...details,
+        startDate: details.startDate === undefined ? current.startDate : details.startDate,
+        endDate: details.endDate === undefined ? current.endDate : details.endDate,
+      });
+
+      const [updated] = await tx
+        .update(trips)
+        .set({
+          ...details,
+          destination: details.destination === undefined ? undefined : details.destination?.trim() || null,
+          updatedAt: new Date(),
+        })
+        .where(eq(trips.id, tripId))
+        .returning();
+      if (!updated) throw new NotFoundError("Trip not found");
+      return updated;
+    },
+    { isolationLevel: "serializable" },
+  );
 }
 
 export async function deleteTrip(tripId: string, requesterId: string): Promise<void> {

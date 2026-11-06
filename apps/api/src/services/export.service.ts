@@ -10,13 +10,13 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { Upload } from "@aws-sdk/lib-storage";
 import archiver from "archiver";
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
-import { db } from "@/db/client";
+import { db, isSerializationFailure } from "@/db/client";
 import { mediaExportJobItems, mediaExportJobs, tripMedia, tripMembers, trips } from "@/models";
 import { boss } from "@/queue/boss";
 import { R2_BUCKET, r2 } from "@/storage/client";
 import { SUPPORTED_VIDEO_MIME_TYPES } from "@/types";
 import {
-  EXPORT_DOWNLOAD_URL_EXPIRY_SECONDS,
+  EXPORT_DOWNLOAD_URL_EXPIRY_SECONDS,₹ 
   EXPORT_MAX_ATTEMPTS,
   EXPORT_MAX_FILES,
   EXPORT_MAX_TOTAL_BYTES,
@@ -121,21 +121,6 @@ export async function createExportJob(
 ): Promise<MediaExportJobRow> {
   await requireMembership(tripId, requesterId);
 
-  const [existingActive] = await db
-    .select({ id: mediaExportJobs.id })
-    .from(mediaExportJobs)
-    .where(
-      and(
-        eq(mediaExportJobs.tripId, tripId),
-        eq(mediaExportJobs.requestedByUserId, requesterId),
-        inArray(mediaExportJobs.status, ["queued", "processing"]),
-      ),
-    )
-    .limit(1);
-  if (existingActive) {
-    throw new ExportLimitError("You already have an export in progress for this trip");
-  }
-
   const eligibleMedia = await db
     .select()
     .from(tripMedia)
@@ -158,37 +143,86 @@ export async function createExportJob(
   const archiveObjectKey = `exports/${tripId}/${crypto.randomUUID()}.zip`;
   const items = buildArchiveItems(eligibleMedia);
 
-  const job = await db.transaction(async (tx) => {
-    const [insertedJob] = await tx
-      .insert(mediaExportJobs)
-      .values({
-        tripId,
-        requestedByUserId: requesterId,
-        status: "queued",
-        totalFiles: items.length,
-        archiveObjectKey,
-      })
-      .returning();
-    if (!insertedJob) {
-      throw new Error("Failed to create export job");
+  // The "one active export per user per trip" check and the job insert must
+  // see one consistent snapshot — otherwise two concurrent requests can both
+  // read "no active export", both pass, and both insert, bypassing the
+  // limit entirely. SERIALIZABLE isolation makes Postgres abort the loser
+  // instead; we retry it, since a conflict just means "the other request
+  // already claimed the slot, re-check against current reality."
+  const MAX_ATTEMPTS = 3;
+  let job: MediaExportJobRow | undefined;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      job = await attemptCreateExportJob(tripId, requesterId, archiveObjectKey, items);
+      break;
+    } catch (err) {
+      if (isSerializationFailure(err) && attempt < MAX_ATTEMPTS) continue;
+      if (isSerializationFailure(err)) {
+        throw new ExportLimitError("This conflicts with another export request — please try again.");
+      }
+      throw err;
     }
-
-    await tx.insert(mediaExportJobItems).values(
-      items.map((item) => ({
-        exportJobId: insertedJob.id,
-        sourceObjectKey: item.sourceObjectKey,
-        archiveFilename: item.archiveFilename,
-        mimeType: item.mimeType,
-        sizeBytes: item.sizeBytes,
-      })),
-    );
-
-    return insertedJob;
-  });
+  }
+  if (!job) {
+    throw new Error("unreachable");
+  }
 
   await enqueueExportJob(job.id);
 
   return job;
+}
+
+async function attemptCreateExportJob(
+  tripId: string,
+  requesterId: string,
+  archiveObjectKey: string,
+  items: ArchiveItem[],
+): Promise<MediaExportJobRow> {
+  return db.transaction(
+    async (tx) => {
+      const [existingActive] = await tx
+        .select({ id: mediaExportJobs.id })
+        .from(mediaExportJobs)
+        .where(
+          and(
+            eq(mediaExportJobs.tripId, tripId),
+            eq(mediaExportJobs.requestedByUserId, requesterId),
+            inArray(mediaExportJobs.status, ["queued", "processing"]),
+          ),
+        )
+        .limit(1);
+      if (existingActive) {
+        throw new ExportLimitError("You already have an export in progress for this trip");
+      }
+
+      const [insertedJob] = await tx
+        .insert(mediaExportJobs)
+        .values({
+          tripId,
+          requestedByUserId: requesterId,
+          status: "queued",
+          totalFiles: items.length,
+          archiveObjectKey,
+        })
+        .returning();
+      if (!insertedJob) {
+        throw new Error("Failed to create export job");
+      }
+
+      await tx.insert(mediaExportJobItems).values(
+        items.map((item) => ({
+          exportJobId: insertedJob.id,
+          sourceObjectKey: item.sourceObjectKey,
+          archiveFilename: item.archiveFilename,
+          mimeType: item.mimeType,
+          sizeBytes: item.sizeBytes,
+        })),
+      );
+
+      return insertedJob;
+    },
+    { isolationLevel: "serializable" },
+  );
 }
 
 export function toExportJobSummary(job: MediaExportJobRow): ExportJobSummary {

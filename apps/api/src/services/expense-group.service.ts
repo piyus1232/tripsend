@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, exists, inArray, isNull, or } from "drizzle-orm";
-import { db, type DbExecutor } from "@/db/client";
+import { db, isSerializationFailure, type DbExecutor } from "@/db/client";
 import {
   expenseGroupMembers,
   expenseGroups,
@@ -96,15 +96,16 @@ export async function ensureDefaultGroup(
 export async function assertCanAccessGroup(
   groupId: string,
   requesterId: string,
+  executor: DbExecutor = db,
 ): Promise<ExpenseGroupRow> {
   const isTripMember = exists(
-    db
+    executor
       .select({ id: tripMembers.id })
       .from(tripMembers)
       .where(and(eq(tripMembers.tripId, expenseGroups.tripId), eq(tripMembers.userId, requesterId))),
   );
   const isPrivateGroupMember = exists(
-    db
+    executor
       .select({ id: expenseGroupMembers.id })
       .from(expenseGroupMembers)
       .where(
@@ -115,7 +116,7 @@ export async function assertCanAccessGroup(
       ),
   );
 
-  const [row] = await db
+  const [row] = await executor
     .select({
       group: expenseGroups,
       isTripMember,
@@ -137,10 +138,11 @@ export async function assertCanAccessGroup(
 export async function assertCanManageGroup(
   groupId: string,
   requesterId: string,
+  executor: DbExecutor = db,
 ): Promise<ExpenseGroupRow> {
-  const group = await assertCanAccessGroup(groupId, requesterId);
+  const group = await assertCanAccessGroup(groupId, requesterId, executor);
 
-  const [membership] = await db
+  const [membership] = await executor
     .select({ permissions: tripMembers.permissions })
     .from(tripMembers)
     .where(and(eq(tripMembers.tripId, group.tripId), eq(tripMembers.userId, requesterId)))
@@ -378,23 +380,49 @@ export async function removeGroupMember(
   const group = await assertCanManageGroup(groupId, requesterId);
   assertNotDefaultGroup(group);
 
-  const current = await listCurrentGroupMemberIds(db, groupId);
-  if (!current.includes(userId)) {
-    throw new NotFoundError("That member is not in this group");
-  }
-  if (current.length === 1) {
-    throw new InvalidExpenseGroupError("A group must keep at least one member");
-  }
+  // The member-count check and the delete must see one consistent snapshot —
+  // otherwise two concurrent removals on a 2-member group can both read
+  // "2 members left", both pass the >1 check, and both delete, leaving the
+  // group with zero members. SERIALIZABLE isolation makes Postgres abort the
+  // loser instead; we retry it, since a conflict just means "the other
+  // removal already landed, re-check against current reality."
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      await db.transaction(
+        async (tx) => {
+          const current = await listCurrentGroupMemberIds(tx, groupId);
+          if (!current.includes(userId)) {
+            throw new NotFoundError("That member is not in this group");
+          }
+          if (current.length === 1) {
+            throw new InvalidExpenseGroupError("A group must keep at least one member");
+          }
 
-  // Deliberately only removes the membership row. Their historical splits and
-  // settlements stay, so past balances remain correct and still sum to zero —
-  // they simply stop receiving a share of new expenses and are reported with
-  // isCurrentMember: false, exactly as a removed trip member already is.
-  await db
-    .delete(expenseGroupMembers)
-    .where(
-      and(eq(expenseGroupMembers.expenseGroupId, groupId), eq(expenseGroupMembers.userId, userId)),
-    );
+          // Deliberately only removes the membership row. Their historical
+          // splits and settlements stay, so past balances remain correct and
+          // still sum to zero — they simply stop receiving a share of new
+          // expenses and are reported with isCurrentMember: false, exactly
+          // as a removed trip member already is.
+          await tx
+            .delete(expenseGroupMembers)
+            .where(
+              and(eq(expenseGroupMembers.expenseGroupId, groupId), eq(expenseGroupMembers.userId, userId)),
+            );
+        },
+        { isolationLevel: "serializable" },
+      );
+      return;
+    } catch (err) {
+      if (isSerializationFailure(err) && attempt < MAX_ATTEMPTS) continue;
+      if (isSerializationFailure(err)) {
+        throw new InvalidExpenseGroupError(
+          "This change conflicts with another change that just happened — please try again.",
+        );
+      }
+      throw err;
+    }
+  }
 }
 
 export async function setExpenseGroupArchived(
