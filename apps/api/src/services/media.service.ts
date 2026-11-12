@@ -11,6 +11,7 @@ import { db } from "@/db/client";
 import { tripMedia, tripMediaFavorites, tripMembers, trips, users } from "@/models";
 import { createNotifications, notificationRecipients } from "@/services/notification.service";
 import { publishNotification } from "@/services/realtime.service";
+import { enqueueMediaProcessing } from "@/services/media-derive.service";
 import { R2_BUCKET, r2 } from "@/storage/client";
 import {
   MAX_BATCH_SIZE,
@@ -206,7 +207,12 @@ export async function completeMediaUpload(
   const maxSize = maxSizeFor(media.mimeType);
 
   if (actualSize <= 0 || actualSize > maxSize || head.ContentType !== media.mimeType) {
-    await r2.send(new DeleteObjectCommand({ Bucket: R2_BUCKET, Key: media.objectKey }));
+    await r2.send(
+      new DeleteObjectsCommand({
+        Bucket: R2_BUCKET,
+        Delete: { Objects: objectKeysFor(media).map((Key) => ({ Key })) },
+      }),
+    );
     await db
       .update(tripMedia)
       .set({ status: "failed", updatedAt: new Date() })
@@ -216,13 +222,23 @@ export async function completeMediaUpload(
 
   const [updated] = await db
     .update(tripMedia)
-    .set({ status: "uploaded", sizeBytes: actualSize, updatedAt: new Date() })
+    .set({
+      status: "uploaded",
+      sizeBytes: actualSize,
+      // Marked pending in the same UPDATE that marks the upload complete, so
+      // the two can never disagree. The enqueue below is then just a fast
+      // path — if it fails, the sweeper still finds this row.
+      processingStatus: "pending",
+      updatedAt: new Date(),
+    })
     .where(eq(tripMedia.id, uploadId))
     .returning();
 
   if (!updated) {
     throw new Error("Failed to update media record");
   }
+
+  await enqueueMediaProcessing(updated.id);
 
   return updated;
 }
@@ -287,20 +303,38 @@ export async function listTripMedia(
     );
   const favoritedIds = new Set(favoriteRows.map((row) => row.mediaId));
 
+  const sign = (key: string) =>
+    getSignedUrl(r2, new GetObjectCommand({ Bucket: R2_BUCKET, Key: key }), {
+      expiresIn: PRESIGNED_VIEW_URL_EXPIRY_SECONDS,
+    });
+
   return Promise.all(
-    rows.map(async (row) => ({
-      id: row.id,
-      tripId: row.tripId,
-      uploaderUserId: row.uploaderUserId,
-      originalFilename: row.originalFilename,
-      mimeType: row.mimeType,
-      sizeBytes: row.sizeBytes,
-      createdAt: row.createdAt,
-      url: await getSignedUrl(r2, new GetObjectCommand({ Bucket: R2_BUCKET, Key: row.objectKey }), {
-        expiresIn: PRESIGNED_VIEW_URL_EXPIRY_SECONDS,
-      }),
-      isFavorited: favoritedIds.has(row.id),
-    })),
+    rows.map(async (row) => {
+      // Both always resolve: the derived asset when it exists, the original
+      // otherwise. processingStatus is returned alongside so the UI can show a
+      // subtle "still optimising" hint without ever blanking the tile.
+      const [thumbnailUrl, fullUrl] = await Promise.all([
+        sign(row.thumbnailKey ?? row.objectKey),
+        sign(row.previewKey ?? row.objectKey),
+      ]);
+
+      return {
+        id: row.id,
+        tripId: row.tripId,
+        uploaderUserId: row.uploaderUserId,
+        originalFilename: row.originalFilename,
+        mimeType: row.mimeType,
+        sizeBytes: row.sizeBytes,
+        createdAt: row.createdAt,
+        thumbnailUrl,
+        fullUrl,
+        processingStatus: row.processingStatus,
+        width: row.width,
+        height: row.height,
+        durationMs: row.durationMs,
+        isFavorited: favoritedIds.has(row.id),
+      };
+    }),
   );
 }
 
@@ -338,6 +372,37 @@ export async function unfavoriteMedia(
     .where(
       and(eq(tripMediaFavorites.mediaId, mediaId), eq(tripMediaFavorites.userId, requesterId)),
     );
+}
+
+/**
+ * Every R2 object a media row owns: the original plus whatever derived
+ * assets the worker produced. Deleting only objectKey leaves thumbnails and
+ * previews orphaned in the bucket, still being billed for.
+ */
+async function deleteObjectsChunked(keys: string[]): Promise<void> {
+  for (let i = 0; i < keys.length; i += S3_DELETE_OBJECTS_LIMIT) {
+    const chunk = keys.slice(i, i + S3_DELETE_OBJECTS_LIMIT);
+    try {
+      await r2.send(
+        new DeleteObjectsCommand({
+          Bucket: R2_BUCKET,
+          Delete: { Objects: chunk.map((Key) => ({ Key })) },
+        }),
+      );
+    } catch {
+      // Best-effort: objects may already be gone. DB cleanup still proceeds.
+    }
+  }
+}
+
+function objectKeysFor(row: {
+  objectKey: string;
+  thumbnailKey?: string | null;
+  previewKey?: string | null;
+}): string[] {
+  return [row.objectKey, row.thumbnailKey, row.previewKey].filter(
+    (key): key is string => Boolean(key),
+  );
 }
 
 export async function deleteTripMedia(
@@ -393,16 +458,7 @@ export async function deleteTripMediaBulk(
     return { deletedIds: [] };
   }
 
-  try {
-    await r2.send(
-      new DeleteObjectsCommand({
-        Bucket: R2_BUCKET,
-        Delete: { Objects: deletable.map((row) => ({ Key: row.objectKey })) },
-      }),
-    );
-  } catch {
-    // Objects already gone from storage — still proceed to remove the DB records.
-  }
+  await deleteObjectsChunked(deletable.flatMap(objectKeysFor));
 
   const deletedIds = deletable.map((row) => row.id);
   await db.delete(tripMedia).where(inArray(tripMedia.id, deletedIds));
@@ -473,23 +529,15 @@ const S3_DELETE_OBJECTS_LIMIT = 1000;
 
 export async function deleteAllMediaObjectsForTrip(tripId: string): Promise<void> {
   const rows = await db
-    .select({ objectKey: tripMedia.objectKey })
+    .select({
+      objectKey: tripMedia.objectKey,
+      thumbnailKey: tripMedia.thumbnailKey,
+      previewKey: tripMedia.previewKey,
+    })
     .from(tripMedia)
     .where(eq(tripMedia.tripId, tripId));
 
   if (rows.length === 0) return;
 
-  for (let i = 0; i < rows.length; i += S3_DELETE_OBJECTS_LIMIT) {
-    const chunk = rows.slice(i, i + S3_DELETE_OBJECTS_LIMIT);
-    try {
-      await r2.send(
-        new DeleteObjectsCommand({
-          Bucket: R2_BUCKET,
-          Delete: { Objects: chunk.map((row) => ({ Key: row.objectKey })) },
-        }),
-      );
-    } catch {
-      // Best-effort cleanup — the trip row delete (which cascades the DB rows) still proceeds.
-    }
-  }
+  await deleteObjectsChunked(rows.flatMap(objectKeysFor));
 }

@@ -113,6 +113,13 @@
       "when": 1793793184470,
       "tag": "0015_stiff_mauler",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1793957676691,
+      "tag": "0016_parched_prowler",
+      "breakpoints": true
     }
   ]
 }

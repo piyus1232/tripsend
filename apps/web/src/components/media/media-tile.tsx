@@ -4,7 +4,6 @@ import { Check, Download, Heart, Play, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { useVideoDuration } from "@/components/media/use-video-duration";
 import type { TripMedia } from "@/lib/api/media";
 import type { TripMemberWithUser } from "@/lib/api/trips";
 import { formatDuration } from "@/lib/format";
@@ -39,7 +38,13 @@ export function MediaTile({
   uploader?: TripMemberWithUser;
 }) {
   const isVideo = item.mimeType.startsWith("video/");
-  const duration = useVideoDuration(isVideo ? item.url : "");
+  // Only "ready" means a real poster frame exists; otherwise thumbnailUrl is
+  // still falling back to the original file.
+  const hasPoster = item.processingStatus === "ready";
+  // Comes from the database now. Previously this spun up a <video> element
+  // per tile and pulled metadata out of the full original just to render a
+  // duration badge — on a 128MB clip, over mobile data.
+  const duration = item.durationMs !== null ? item.durationMs / 1000 : null;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
 
@@ -70,18 +75,30 @@ export function MediaTile({
         className,
       )}
     >
-      {loadedUrl !== item.url && <div className="absolute inset-0 animate-pulse bg-muted" aria-hidden="true" />}
-      {isVideo ? (
-        <video src={item.url} muted playsInline preload="metadata" onLoadedMetadata={() => setLoadedUrl(item.url)} className={cn("block size-full object-cover transition-opacity duration-150", loadedUrl === item.url ? "opacity-100" : "opacity-0")} />
+      {loadedUrl !== item.thumbnailUrl && (
+        <div className="absolute inset-0 animate-pulse bg-muted" aria-hidden="true" />
+      )}
+      {isVideo && !hasPoster ? (
+        // No poster generated yet, so thumbnailUrl is still the original .mp4
+        // — and an <img> cannot render a video. Fall back to <video>, which
+        // shows its first frame, until the worker produces a real poster.
+        <video
+          src={item.thumbnailUrl}
+          muted
+          playsInline
+          preload="metadata"
+          onLoadedMetadata={() => setLoadedUrl(item.thumbnailUrl)}
+          className={cn("block size-full object-cover transition-opacity duration-150", loadedUrl === item.thumbnailUrl ? "opacity-100" : "opacity-0")}
+        />
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- remote R2 presigned URLs, not a static/known domain for next/image
         <img
-          src={item.url}
+          src={item.thumbnailUrl}
           alt={item.originalFilename}
           loading="lazy"
           decoding="async"
-          onLoad={() => setLoadedUrl(item.url)}
-          className={cn("block size-full object-cover transition-opacity duration-150", loadedUrl === item.url ? "opacity-100" : "opacity-0")}
+          onLoad={() => setLoadedUrl(item.thumbnailUrl)}
+          className={cn("block size-full object-cover transition-opacity duration-150", loadedUrl === item.thumbnailUrl ? "opacity-100" : "opacity-0")}
         />
       )}
 

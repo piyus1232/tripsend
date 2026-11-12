@@ -43,7 +43,15 @@ export interface TripMedia {
   mimeType: string;
   sizeBytes: number;
   createdAt: string;
-  url: string;
+  /** Always set: the generated thumbnail, or the original until processed. */
+  thumbnailUrl: string;
+  /** Downscaled preview for images, the original for videos (which stream). */
+  fullUrl: string;
+  /** Display dimensions, rotation applied. Null until processed. */
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  processingStatus: "pending" | "processing" | "ready" | "failed" | "skipped";
   isFavorited: boolean;
 }
 

@@ -50,6 +50,31 @@ export interface TripMediaWithUrl {
   mimeType: string;
   sizeBytes: number;
   createdAt: Date;
-  url: string;
+/**
+   * Always renders. Points at the generated thumbnail once ready, and at the
+   * original until then — a tile that draws nothing reads as broken, and the
+   * unprocessed window is only the few seconds after an upload. The win is in
+   * the steady state, which is nearly every page view.
+   */
+  thumbnailUrl: string;
+  /**
+   * Best full-size view: the downscaled preview for images, the original for
+   * videos (which stream rather than download whole). One field so the client
+   * never has to branch on media type.
+   */
+  fullUrl: string;
+  /** Display dimensions, rotation applied. Null until processed. */
+  width: number | null;
+  height: number | null;
+  /** Lets the tile show a duration badge without touching the video file. */
+  durationMs: number | null;
+  processingStatus: "pending" | "processing" | "ready" | "failed" | "skipped";
   isFavorited: boolean;
 }
+
+/** pg-boss queue for metadata + thumbnail generation. */
+export const MEDIA_PROCESS_QUEUE_NAME = "media-derive-process";
+/** Bounded retries, so a file ffmpeg cannot parse stops being re-queued. */
+export const MEDIA_PROCESS_MAX_ATTEMPTS = 3;
+/** A job still "processing" after this is assumed dead and is re-queued. */
+export const MEDIA_PROCESS_STALE_MS = 30 * 60 * 1000;

@@ -3,6 +3,8 @@ import { Value } from "@sinclair/typebox/value";
 
 const envSchema = t.Object({
   PORT: t.Number({ default: 4000 }),
+  // ffmpeg is CPU-bound; 1 keeps a small box responsive. Raise after a resize.
+  MEDIA_WORKER_CONCURRENCY: t.Number({ default: 1, minimum: 1, maximum: 8 }),
   NODE_ENV: t.Union(
     [t.Literal("development"), t.Literal("production"), t.Literal("test")],
     { default: "development" },
@@ -22,6 +24,9 @@ const envSchema = t.Object({
 function loadEnv() {
   const raw = {
     PORT: process.env.PORT ? Number(process.env.PORT) : undefined,
+    MEDIA_WORKER_CONCURRENCY: process.env.MEDIA_WORKER_CONCURRENCY
+      ? Number(process.env.MEDIA_WORKER_CONCURRENCY)
+      : undefined,
     NODE_ENV: process.env.NODE_ENV,
     DATABASE_URL: process.env.DATABASE_URL,
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,

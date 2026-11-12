@@ -1,6 +1,7 @@
-import { inArray, like, or } from "drizzle-orm";
+import { inArray, like, or, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { expenseSettlements, expenses, users } from "@/models";
+import { MEDIA_PROCESS_QUEUE_NAME } from "@/types";
 import { logger } from "@/utils/logger";
 
 const TEST_EMAIL_PATTERN = "%@example.com";
@@ -46,7 +47,25 @@ async function cleanTestData() {
 
   await db.delete(users).where(like(users.email, TEST_EMAIL_PATTERN));
 
-  logger.info("Test data cleaned (expenses/settlements removed explicitly; trips/memberships/invites cascade-deleted with their owning user)");
+  // Deleting the rows leaves their queued media-processing jobs behind.
+  // Left alone these accumulate in pgboss.job and, because the worker runs
+  // at concurrency 1, a real upload ends up queued behind hundreds of dead
+  // jobs that each cost an R2 round-trip to discover the object is gone.
+  // Scoped to jobs with no live pending/failed media row — never a blanket
+  // queue purge, which would drop genuine work.
+  const purged = await db.execute(sql`
+    delete from pgboss.job j
+    where j.name = ${MEDIA_PROCESS_QUEUE_NAME}
+      and not exists (
+        select 1 from trip_media m
+        where m.id = (j.data->>'mediaId')::uuid
+          and m.processing_status in ('pending', 'failed')
+      )
+  `);
+
+  logger.info("Test data cleaned (expenses/settlements removed explicitly; trips/memberships/invites cascade-deleted with their owning user)", {
+    orphanedMediaJobsPurged: purged.count ?? 0,
+  });
 }
 
 cleanTestData()

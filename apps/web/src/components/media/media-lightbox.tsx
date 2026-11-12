@@ -120,7 +120,7 @@ export function MediaLightbox({
             // a 200MB download the moment the dialog opens is a large part of
             // why this locked up on a phone.
             <video
-              src={item.url}
+              src={item.fullUrl}
               controls
               playsInline
               preload="metadata"
@@ -129,7 +129,7 @@ export function MediaLightbox({
           ) : (
             // eslint-disable-next-line @next/next/no-img-element -- remote R2 presigned URL, not a static/known domain for next/image
             <img
-              src={item.url}
+              src={item.fullUrl}
               alt={item.originalFilename}
               // Decoding a full-size original on the main thread is what makes
               // the whole page freeze; async hands it to the compositor.

@@ -16,7 +16,7 @@ import { boss } from "@/queue/boss";
 import { R2_BUCKET, r2 } from "@/storage/client";
 import { SUPPORTED_VIDEO_MIME_TYPES } from "@/types";
 import {
-  EXPORT_DOWNLOAD_URL_EXPIRY_SECONDS,₹ 
+  EXPORT_DOWNLOAD_URL_EXPIRY_SECONDS, 
   EXPORT_MAX_ATTEMPTS,
   EXPORT_MAX_FILES,
   EXPORT_MAX_TOTAL_BYTES,

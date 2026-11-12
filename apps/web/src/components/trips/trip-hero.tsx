@@ -25,7 +25,7 @@ export function TripHero() {
   const [media, setMedia] = useState<TripMedia[]>([]);
   const [coverOpen, setCoverOpen] = useState(false);
   const [savingCover, setSavingCover] = useState(false);
-  const coverUrl = media.find((item) => item.id === trip.coverMediaId)?.url;
+  const coverUrl = media.find((item) => item.id === trip.coverMediaId)?.fullUrl;
   const isExpenses = pathname.endsWith("/expenses");
   const isMembers = pathname.endsWith("/members");
 
@@ -146,7 +146,7 @@ export function TripHero() {
               {media.filter((item) => item.mimeType.startsWith("image/")).map((item) => (
                 <button key={item.id} type="button" disabled={savingCover} aria-label={`Use ${item.originalFilename} as cover`} onClick={() => void selectCover({ coverMediaId: item.id })} className={cn("aspect-square overflow-hidden rounded-lg border-2", trip.coverMediaId === item.id ? "border-primary" : "border-transparent hover:border-primary")}>
                   {/* eslint-disable-next-line @next/next/no-img-element -- presigned trip media URL */}
-                  <img src={item.url} alt="" className="size-full object-cover" />
+                  <img src={item.thumbnailUrl} alt="" className="size-full object-cover" />
                 </button>
               ))}
             </div>
