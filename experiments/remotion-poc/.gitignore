@@ -1,0 +1,5 @@
+node_modules/
+public/media/
+out/
+*.log
+remote-props.json

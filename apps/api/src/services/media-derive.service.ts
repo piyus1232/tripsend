@@ -2,6 +2,7 @@ import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tripMedia } from "@/models";
 import { processMediaObject } from "@/services/media-processing.service";
+import { publishMediaProcessed } from "@/services/realtime.service";
 import { boss } from "@/queue/boss";
 import {
   MEDIA_PROCESS_MAX_ATTEMPTS,
@@ -91,6 +92,8 @@ export async function processMediaDerivatives(mediaId: string): Promise<void> {
         updatedAt: new Date(),
       })
       .where(eq(tripMedia.id, mediaId));
+
+    publishMediaProcessed(claimed.uploaderUserId, { tripId: claimed.tripId, mediaId });
 
     logger.info("Media processed", {
       mediaId,

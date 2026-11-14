@@ -91,6 +91,11 @@ export async function* notificationStreamHandler({
 
       if (message.kind === "heartbeat") {
         yield sse({ event: "heartbeat", data: "" });
+      } else if (message.kind === "media-processed") {
+        yield sse({
+          event: "media-processed",
+          data: JSON.stringify({ tripId: message.tripId, mediaId: message.mediaId }),
+        });
       } else {
         const notification = toPublicNotification(message.notification);
         yield sse({ id: notification.id, event: "notification", data: JSON.stringify(notification) });

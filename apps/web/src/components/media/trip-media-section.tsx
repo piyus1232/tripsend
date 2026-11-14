@@ -15,6 +15,7 @@ import { TripMediaGallery } from "@/components/media/trip-media-gallery";
 import { useMediaUpload } from "@/components/media/use-media-upload";
 import { useTripMedia } from "@/components/media/use-trip-media";
 import { ApiError } from "@/lib/api/client";
+import { useMediaProcessed } from "@/lib/notifications/notification-context";
 import { getMediaDownloadUrl } from "@/lib/api/media";
 import { triggerBrowserDownload } from "@/lib/download";
 import { useReadyTrip } from "@/components/trips/trip-provider";
@@ -30,6 +31,7 @@ export function TripMediaSection({
 }) {
   const trip = useReadyTrip();
   const [refreshKey, setRefreshKey] = useState(0);
+  useMediaProcessed(tripId, () => setRefreshKey((key) => key + 1));
   const { state, removeMedia, removeMediaBulk, toggleFavorite } = useTripMedia(tripId, refreshKey);
   const { items, addFiles } = useMediaUpload(tripId, () =>
     setRefreshKey((key) => key + 1),

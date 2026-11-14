@@ -1,6 +1,9 @@
 import type { NotificationRow } from "@/types";
 
-type QueueMessage = { kind: "notification"; notification: NotificationRow } | { kind: "heartbeat" };
+type QueueMessage =
+  | { kind: "notification"; notification: NotificationRow }
+  | { kind: "media-processed"; tripId: string; mediaId: string }
+  | { kind: "heartbeat" };
 
 export class NotificationQueue {
   private buffer: QueueMessage[] = [];
@@ -36,6 +39,18 @@ export class NotificationQueue {
 }
 
 const connections = new Map<string, Set<NotificationQueue>>();
+
+/** Best-effort delivery within this process; the database remains authoritative. */
+export function publishMediaProcessed(
+  recipientUserId: string,
+  media: { tripId: string; mediaId: string },
+): void {
+  const queues = connections.get(recipientUserId);
+  if (!queues) return;
+  for (const queue of queues) {
+    queue.push({ kind: "media-processed", ...media });
+  }
+}
 
 export function subscribeToNotifications(userId: string): NotificationQueue {
   const queue = new NotificationQueue();

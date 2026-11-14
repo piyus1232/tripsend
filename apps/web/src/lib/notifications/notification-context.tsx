@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -17,7 +18,15 @@ import {
   type Notification,
 } from "@/lib/api/notifications";
 
+interface MediaProcessedEvent {
+  tripId: string;
+  mediaId: string;
+}
+
+type MediaProcessedListener = (event: MediaProcessedEvent) => void;
+
 interface NotificationsContextValue {
+  subscribeMediaProcessed: (listener: MediaProcessedListener) => () => void;
   items: Notification[];
   unreadCount: number;
   markRead: (id: string) => Promise<void>;
@@ -27,6 +36,11 @@ interface NotificationsContextValue {
 const NotificationsContext = createContext<NotificationsContextValue | null>(null);
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
+  const mediaListeners = useRef(new Set<MediaProcessedListener>());
+  const subscribeMediaProcessed = useCallback((listener: MediaProcessedListener) => {
+    mediaListeners.current.add(listener);
+    return () => { mediaListeners.current.delete(listener); };
+  }, []);
   const [items, setItems] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -51,6 +65,17 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         return [notification, ...prev];
       });
       setUnreadCount((prev) => prev + 1);
+    });
+
+    source.addEventListener("media-processed", (event) => {
+      let data: MediaProcessedEvent;
+      try {
+        data = JSON.parse((event as MessageEvent).data);
+        if (!data || typeof data.tripId !== "string" || typeof data.mediaId !== "string") return;
+      } catch {
+        return;
+      }
+      for (const listener of mediaListeners.current) listener(data);
     });
 
     source.onopen = () => {
@@ -106,7 +131,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <NotificationsContext.Provider value={{ items, unreadCount, markRead, markAllRead }}>
+    <NotificationsContext.Provider value={{ items, unreadCount, markRead, markAllRead, subscribeMediaProcessed }}>
       {children}
     </NotificationsContext.Provider>
   );
@@ -118,4 +143,26 @@ export function useNotifications(): NotificationsContextValue {
     throw new Error("useNotifications must be used within a NotificationsProvider");
   }
   return ctx;
+}
+
+/** Refresh only the current trip, coalescing nearby completions into one request. */
+export function useMediaProcessed(tripId: string, onProcessed: () => void): void {
+  const { subscribeMediaProcessed } = useNotifications();
+  const callback = useRef(onProcessed);
+  useEffect(() => {
+    callback.current = onProcessed;
+  }, [onProcessed]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = subscribeMediaProcessed((event) => {
+      if (event.tripId !== tripId) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => callback.current(), 1_500);
+    });
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+    };
+  }, [tripId, subscribeMediaProcessed]);
 }

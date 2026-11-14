@@ -251,3 +251,22 @@ For the initial version:
 - Follow existing code conventions and preserve current trip, invite, and upload behavior.
 Definition of done
 The feature is complete when all five event types work, notifications are persisted, connected users receive SSE events, offline users can retrieve missed notifications, unread/read state works, authorization is enforced, and tests cover the key success and failure cases.
+### Media processing events on the shared stream
+
+After media derivatives are saved with `processingStatus: ready`, the worker calls
+`publishMediaProcessed(uploaderUserId, { tripId, mediaId })`. This reuses the
+in-memory notification queues for every connected tab belonging to the uploader.
+The controller emits `event: media-processed` with JSON `{ tripId, mediaId }`;
+it does not create a persisted notification or change the unread count.
+
+The web notification provider owns the existing EventSource and a subscriber set.
+`useMediaProcessed(tripId, callback)` filters events by trip and debounces callbacks
+for 1.5 seconds. The media section increments its refresh key to fetch updated
+thumbnail and preview URLs. Unmounting or switching trips removes the subscription
+and cancels its pending timer.
+
+Limits: delivery requires the worker and SSE connection to share one API process.
+There is no replay or buffering for disconnected clients, and other trip members
+are not recipients. A fresh page load reads current media from the database.
+Serial processing with completions more than 1.5 seconds apart still causes one
+full-list fetch per completion; only completions within the debounce window combine.
