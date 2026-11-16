@@ -1,0 +1,1 @@
+ALTER TABLE "reel_jobs" ADD COLUMN "track_id" text;

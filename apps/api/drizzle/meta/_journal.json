@@ -120,6 +120,20 @@
       "when": 1793957676691,
       "tag": "0016_parched_prowler",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1794646709874,
+      "tag": "0017_small_captain_cross",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1794653789531,
+      "tag": "0018_clumsy_gorilla_man",
+      "breakpoints": true
     }
   ]
 }

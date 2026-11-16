@@ -7,6 +7,8 @@ export * from "./trip-media-favorite.model";
 export * from "./notification.model";
 export * from "./media-export-job.model";
 export * from "./media-export-job-item.model";
+export * from "./reel-job.model";
+export * from "./reel-job-item.model";
 export * from "./expense-group.model";
 export * from "./expense-group-member.model";
 export * from "./expense.model";
@@ -14,6 +16,8 @@ export * from "./expense-split.model";
 export * from "./expense-audit-log.model";
 export * from "./expense-settlement.model";
 
+import { reelJobItems } from "./reel-job-item.model";
+import { reelJobs } from "./reel-job.model";
 import { expenseAuditLog } from "./expense-audit-log.model";
 import { expenseGroupMembers } from "./expense-group-member.model";
 import { expenseGroups } from "./expense-group.model";
@@ -40,6 +44,8 @@ export const schema = {
   notifications,
   mediaExportJobs,
   mediaExportJobItems,
+  reelJobs,
+  reelJobItems,
   expenseGroups,
   expenseGroupMembers,
   expenses,

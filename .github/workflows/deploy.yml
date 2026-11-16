@@ -72,11 +72,18 @@ jobs:
           RSH="ssh -i ~/.ssh/deploy_key"
           # --exclude .env: production secrets live only on the box and must
           # survive every deploy.
+          #
+          # packages/ ships because apps/api depends on @tripsend/reel-templates
+          # as workspace:*. Without it bun install --frozen-lockfile cannot
+          # resolve the dependency and the whole API fails to install - not just
+          # reels, since server.ts imports reel.service transitively. The
+          # package is consumed as TypeScript source (main: src/index.ts) and
+          # its public/ fonts and audio are read at render time, so both ship.
           rsync -az --delete --rsh="$RSH" \
             --exclude node_modules --exclude .env --exclude dist \
             --exclude tests --exclude docker-compose.yml \
             --relative \
-            package.json bun.lock tsconfig.base.json apps/api \
+            package.json bun.lock tsconfig.base.json apps/api packages \
             "$TARGET:/opt/tripsend/api/"
 
       - name: Install api deps and record version
