@@ -11,3 +11,13 @@ export function startBoss(): Promise<void> {
   }
   return started;
 }
+
+/**
+ * Lets in-flight work finish instead of being SIGKILLed mid-job, which would
+ * leave its row stuck in "processing". Safe to call when never started.
+ */
+export async function stopBoss(): Promise<void> {
+  if (!started) return;
+  await boss.stop({ graceful: true });
+  started = null;
+}

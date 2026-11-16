@@ -1,0 +1,27 @@
+{
+  "name": "@tripsend/reel-templates",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/entry.tsx"
+  },
+  "scripts": {
+    "studio": "remotion studio src/entry.tsx",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/media": "^4.0.0",
+    "@remotion/transitions": "^4.0.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "@remotion/cli": "^4.0.0",
+    "@types/react": "^19",
+    "typescript": "^5"
+  }
+}

@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/shell/page-header";
 import { ExportTripButton } from "@/components/media/export-trip-button";
 import { MediaLightbox } from "@/components/media/media-lightbox";
 import { RecentlyUploadedRow } from "@/components/media/recently-uploaded-row";
+import { CreateReelDialog } from "@/components/media/create-reel-dialog";
 import { TripMediaGallery } from "@/components/media/trip-media-gallery";
 import { useMediaUpload } from "@/components/media/use-media-upload";
 import { useTripMedia } from "@/components/media/use-trip-media";
@@ -38,6 +39,7 @@ export function TripMediaSection({
   );
   const inputRef = useRef<HTMLInputElement>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [reelMediaIds, setReelMediaIds] = useState<string[] | null>(null);
 
   const inProgress = items.filter((item) => item.status !== "complete");
 
@@ -205,7 +207,18 @@ export function TripMediaSection({
             onDownload={handleDownload}
             onOpen={handleOpen}
             onUpload={() => inputRef.current?.click()}
+            onCreateReel={setReelMediaIds}
           />
+          {reelMediaIds !== null && (
+            <CreateReelDialog
+              tripId={tripId}
+              mediaIds={reelMediaIds}
+              open
+              onOpenChange={(next) => {
+                if (!next) setReelMediaIds(null);
+              }}
+            />
+          )}
           <MediaLightbox
             media={state.media}
             index={lightboxIndex}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Heart, ImageOff, Trash2, X } from "lucide-react";
+import { Clapperboard, Heart, ImageOff, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -33,6 +33,7 @@ export function TripMediaGallery({
   members,
   onDelete,
   onBulkDelete,
+  onCreateReel,
   onToggleFavorite,
   onDownload,
   onOpen,
@@ -45,6 +46,7 @@ export function TripMediaGallery({
   members: TripMemberWithUser[];
   onDelete: (id: string) => void;
   onBulkDelete: (ids: string[]) => void;
+  onCreateReel?: (ids: string[]) => void;
   onToggleFavorite: (id: string) => void;
   onDownload: (id: string) => void;
   onOpen: (id: string) => void;
@@ -112,6 +114,21 @@ export function TripMediaGallery({
               <Trash2 />
               Delete
             </Button>
+            {onCreateReel && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={selected.size === 0}
+                onClick={() => {
+                  onCreateReel(Array.from(selected));
+                  exitSelectionMode();
+                }}
+              >
+                <Clapperboard />
+                Make reel
+              </Button>
+            )}
             <Button type="button" variant="ghost" size="sm" onClick={exitSelectionMode}>
               <X />
               Cancel
@@ -119,7 +136,7 @@ export function TripMediaGallery({
           </div>
         ) : (
           media.length > 0 &&
-          canDeleteAny && (
+          (canDeleteAny || onCreateReel !== undefined) && (
             <Button type="button" variant="outline" size="sm" onClick={() => setSelectionMode(true)}>
               Select
             </Button>

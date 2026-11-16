@@ -99,3 +99,15 @@ export class InvalidSettlementError extends AppError {
     super(message, 400, "SETTLEMENT_INVALID");
   }
 }
+
+export class ReelLimitError extends AppError {
+  constructor(message = "Reel request exceeds the allowed limits") {
+    super(message, 400, "REEL_LIMIT_EXCEEDED");
+  }
+}
+
+export class ReelNotReadyError extends AppError {
+  constructor(message = "Reel is not ready yet") {
+    super(message, 409, "REEL_NOT_READY");
+  }
+}

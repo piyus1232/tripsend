@@ -3,6 +3,7 @@ import { env } from "@/config/env";
 import { boss } from "@/queue/boss";
 import { logger } from "@/utils/logger";
 import { startExportWorker } from "@/workers/export.worker";
+import { ensureReelQueue } from "@/services/reel.service";
 import { startMediaWorker } from "@/workers/media.worker";
 import { db } from "./db/client";
 import { users } from "./models";
@@ -35,6 +36,12 @@ async function main() {
 
   await startMediaWorker();
   logger.info("Media worker started");
+
+  // The reel worker runs as a separate process (headless Chrome needs ~1.4GB
+  // and must not be able to OOM the API), but the API is what enqueues, so
+  // this process has to guarantee the queue exists.
+  await ensureReelQueue();
+  logger.info("Reel queue ready");
 
   app.listen(env.PORT, () => {
     logger.info(`API listening on port ${env.PORT}`, { env: env.NODE_ENV });
