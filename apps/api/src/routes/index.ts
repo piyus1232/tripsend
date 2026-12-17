@@ -1,6 +1,7 @@
 import { Elysia } from "elysia";
 import { authRoutes } from "./auth.routes";
 import { balanceRoutes } from "./balance.routes";
+import { collageRoutes } from "./collage.routes";
 import { expenseGroupRoutes } from "./expense-group.routes";
 import { expenseRoutes } from "./expense.routes";
 import { exportRoutes } from "./export.routes";
@@ -18,6 +19,7 @@ export const routes = new Elysia()
   .use(tripRoutes)
   .use(inviteRoutes)
   .use(mediaRoutes)
+  .use(collageRoutes)
   .use(notificationRoutes)
   .use(exportRoutes)
   .use(reelRoutes)
