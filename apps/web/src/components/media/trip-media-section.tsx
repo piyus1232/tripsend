@@ -1,6 +1,7 @@
 "use client";
 
-import { AlertCircle, ImagePlus, Loader2 } from "lucide-react";
+import { AlertCircle, ImagePlus, Images, Loader2 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -31,6 +32,7 @@ export function TripMediaSection({
   isTripOwner: boolean;
 }) {
   const trip = useReadyTrip();
+  const router = useRouter();
   const [refreshKey, setRefreshKey] = useState(0);
   useMediaProcessed(tripId, () => setRefreshKey((key) => key + 1));
   const { state, removeMedia, removeMediaBulk, toggleFavorite } = useTripMedia(tripId, refreshKey);
@@ -133,6 +135,7 @@ export function TripMediaSection({
         actions={
           <>
             {mediaCount !== null && mediaCount > 0 && <ExportTripButton tripId={tripId} />}
+            {state.status === "ready" && state.media.some((item) => item.mimeType.startsWith("image/")) && <Button type="button" variant="outline" onClick={() => router.push(`/trips/${tripId}/collages`)}><Images /> Create photo post</Button>}
             <Button type="button" variant="outline" onClick={() => inputRef.current?.click()}>
               <ImagePlus />
               Upload media
