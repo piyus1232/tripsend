@@ -7,11 +7,21 @@ export interface CollageSlot {
   offsetX: number;
   offsetY: number;
 }
-export interface CollageDocument {
+export interface SingleCollageDocument {
   version: 1;
   slots: CollageSlot[];
   caption: string;
+  cutout?: boolean;
+  cutoutX?: number;
+  cutoutY?: number;
+  cutoutScale?: number;
 }
+export interface CarouselCollageDocument {
+  version: 2;
+  slides: Array<{ slideId: string; slots: CollageSlot[]; caption: string; cutout?: boolean; cutoutX?: number; cutoutY?: number; cutoutScale?: number }>;
+  sharedSlots?: CollageSlot[];
+}
+export type CollageDocument = SingleCollageDocument | CarouselCollageDocument;
 export interface CollageProject {
   id: string;
   tripId: string;

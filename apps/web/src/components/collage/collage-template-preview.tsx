@@ -1,37 +1,83 @@
-import type { CollageDocument } from "@/lib/api/collages";
-import type { TripMedia } from "@/lib/api/media";
-import type { CollageTemplate } from "@/lib/collage/templates";
+"use client";
 
-/** Lightweight gallery preview using the URLs already returned with trip media. */
-export function CollageTemplatePreview({ template, photos, document, className = "" }: {
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { CollageDocument, CollageSlot } from "@/lib/api/collages";
+import type { TripMedia } from "@/lib/api/media";
+import { createCollageDocument, documentSlides } from "@/lib/collage/document";
+import { renderCollagePreview } from "@/lib/collage/render";
+import { getTemplateSlides, type CollageTemplate } from "@/lib/collage/templates";
+
+const galleryImages: Record<string, string> = {
+  editorial: "/collage-previews/city-light.webp",
+  garden: "/collage-previews/rajasthan-album.webp",
+  coast: "/collage-previews/sea-scrapbook.webp",
+  film: "/collage-previews/sunset-reel.webp",
+  postcard: "/collage-previews/postcard-route.webp",
+};
+
+/** Gallery and draft cards use the export layout and the available thumbnails. */
+export function CollageTemplatePreview({ template, photos, document, slideIndex = 0, className = "" }: {
   template: CollageTemplate;
   photos: readonly TripMedia[];
   document?: CollageDocument;
+  slideIndex?: number;
   className?: string;
 }) {
-  const photoById = new Map(photos.map((photo) => [photo.id, photo]));
-  const slotById = new Map(document?.slots.map((slot) => [slot.slotId, slot]) ?? []);
-  return (
-    <div className={`relative aspect-[4/5] w-full overflow-hidden ${className}`} style={{ background: template.background }}
-      aria-label={`${template.name} ${document ? "draft" : "template"} preview`}>
-      {template.id === "postcard-grid-v1" && <div className="absolute left-[7%] top-[5%] w-[86%] border-b pb-[2%] text-[clamp(8px,2.4vw,16px)] font-bold tracking-[0.18em]" style={{ color: template.accent }}>THE TRIP EDIT</div>}
-      {template.id === "polaroid-pair-v1" && <div className="absolute left-[10%] top-[6%] w-[80%] border-b pb-[2%] text-[clamp(8px,2.2vw,15px)] font-bold tracking-[0.13em]" style={{ color: template.accent }}>POSTCARDS FROM HERE</div>}
-      {template.id === "film-roll-v1" && <div className="absolute left-[9%] top-[6%] text-[clamp(8px,2.2vw,15px)] font-bold tracking-[0.13em]" style={{ color: template.accent }}>A DAY IN FRAMES</div>}
-      {template.id === "contact-sheet-v1" && <div className="absolute left-[6%] top-[6%] w-[88%] border-b pb-[2%] text-[clamp(8px,2.2vw,15px)] font-bold tracking-[0.13em]" style={{ color: template.accent }}>THE LITTLE MOMENTS</div>}
-      {template.frames.map((frame, index) => {
-        const slot = slotById.get(frame.id);
-        const photo = document ? (slot?.mediaId ? photoById.get(slot.mediaId) : undefined) : photos[index % photos.length];
-        return <div key={frame.id} className={`absolute overflow-hidden ${template.id === "polaroid-pair-v1" ? "border-[5px] border-b-[20px] border-white shadow-xl" : frame.id === "popup" ? "border-[6px] border-t-[22px] border-white shadow-xl" : ""}`}
-          style={{ left: `${frame.x * 100}%`, top: `${frame.y * 100}%`, width: `${frame.width * 100}%`, height: `${frame.height * 100}%`, borderRadius: frame.radius ? `${frame.radius * 100}%` : undefined,
-            transform: frame.rotation ? `rotate(${frame.rotation}rad)` : undefined, background: `${template.accent}25` }}>
-          {photo ? <> {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={photo.thumbnailUrl} alt="" className="h-full w-full object-cover" style={slot?.mediaId ? { transform: `scale(${slot.zoom})`, objectPosition: `${50 - slot.offsetX * 50}% ${50 - slot.offsetY * 50}%` } : undefined} /></>
-            : <span className="flex h-full items-center justify-center text-[clamp(7px,2vw,13px)] font-medium opacity-60" style={{ color: template.accent }}>+ photo</span>}
-        </div>;
-      })}
-      <div className="absolute bottom-[5%] left-[7%] w-[86%] truncate font-serif text-[clamp(12px,3.5vw,24px)]" style={{ color: template.caption.color, textAlign: template.caption.align === "center" ? "center" : "left" }}>
-        {document?.caption || (document ? "Your trip, your story" : template.name)}
-      </div>
-    </div>
-  );
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const imagesRef = useRef(new Map<string, HTMLImageElement>());
+  const [imageRevision, setImageRevision] = useState(0);
+  const slide = getTemplateSlides(template)[slideIndex] ?? getTemplateSlides(template)[0]!;
+  const previewPages = useMemo(() => {
+    const pages = documentSlides(document ?? createCollageDocument(template));
+    if (!document && photos.length) {
+      const families = ["editorial", "garden", "coast", "film", "postcard"];
+      const familyIndex = families.indexOf(template.story?.family ?? "");
+      const seed = familyIndex >= 0 ? familyIndex : [...template.id].reduce((sum, char) => sum + char.charCodeAt(0), 0);
+      const stride = Math.max(1, photos.length - 1);
+      let position = 0;
+      for (const page of pages) for (const slot of page.slots) {
+        slot.mediaId = photos[(seed + position * stride) % photos.length]!.id;
+        position++;
+      }
+    }
+    const family = template.story?.family;
+    if (!document && family && galleryImages[family] && pages[0]?.slots[0]) {
+      pages[0].slots[0].mediaId = `gallery:${family}`;
+    }
+    return pages;
+  }, [document, template, photos]);
+  const content = previewPages[slideIndex]!;
+  const shared = useMemo(() => {
+    if (!template.sharedFrames) return undefined;
+    const sourceMedia = new Map(previewPages.flatMap((page) => page.slots.map((slot) => [slot.slotId, slot.mediaId] as const)));
+    const slots: CollageSlot[] = document?.version === 2 ? document.sharedSlots ?? [] : template.sharedFrames.map((frame) => ({
+      slotId: frame.id, mediaId: sourceMedia.get(frame.sourceSlotId ?? "") ?? null,
+      zoom: 1, offsetX: 0, offsetY: 0,
+    }));
+    return { frames: template.sharedFrames, slots, slideIndex };
+  }, [document, template, previewPages, slideIndex]);
+  const photoById = useMemo(() => new Map(photos.map((photo) => [photo.id, photo])), [photos]);
+  const ids = [...new Set([...content.slots, ...(shared?.slots ?? [])].map((slot) => slot.mediaId).filter((id): id is string => Boolean(id)))];
+  const idsKey = ids.join(",");
+
+  useEffect(() => {
+    let active = true;
+    const needed = ids.filter((id) => !imagesRef.current.has(id));
+    for (const id of needed) {
+      const imageUrl = id.startsWith("gallery:") ? galleryImages[id.slice(8)] : photoById.get(id)?.thumbnailUrl;
+      if (!imageUrl) continue;
+      const image = new Image();
+      image.onload = () => { if (active) { imagesRef.current.set(id, image); setImageRevision((value) => value + 1); } };
+      image.src = imageUrl;
+    }
+    return () => { active = false; };
+  // idsKey changes only when the selected photos change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idsKey, photoById]);
+
+  useEffect(() => {
+    if (canvasRef.current) renderCollagePreview(canvasRef.current, slide, content, imagesRef.current, shared);
+  }, [slide, content, shared, imageRevision]);
+
+  return <canvas ref={canvasRef} className={`block aspect-[4/5] w-full ${className}`} aria-label={`${template.name} ${document ? "draft" : "template"} preview, slide ${slideIndex + 1}`} />;
 }

@@ -49,3 +49,42 @@ describe("collage photo access", () => {
     }
   });
 });
+
+describe("carousel draft route", () => {
+  it("accepts an ordered version 2 document and rejects missing slides", async () => {
+    const owner = await createTestUser();
+    const { trip } = await createTrip(owner.id, "Carousel route trip");
+    const slots = (ids: string[]) => ids.map((slotId) => ({ slotId, mediaId: null, zoom: 1, offsetX: 0, offsetY: 0 }));
+    const slides = [
+      { slideId: "weekend-opening", caption: "", slots: slots(["opening-left", "opening-right"]) },
+      { slideId: "weekend-middle", caption: "", slots: slots(["middle-top", "middle-bottom"]) },
+      { slideId: "weekend-ending", caption: "", slots: slots(["ending-left", "ending-right"]) },
+    ];
+    const path = `http://localhost/trips/${trip.id}/collages`;
+    const cookie = await sessionCookieFor(owner);
+    const create = (submitted: typeof slides) => app.handle(new Request(path, {
+      method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ templateId: "weekend-frames-v1", title: "Weekend", document: { version: 2, slides: submitted } }),
+    }));
+    expect((await create(slides)).status).toBe(200);
+    expect((await create(slides.slice(1))).status).toBe(400);
+  });
+
+  it("accepts scrapbook cutout placement in an ordered ten-slide draft", async () => {
+    const owner = await createTestUser();
+    const { trip } = await createTrip(owner.id, "Scrapbook route trip");
+    const slots = (ids: string[]) => ids.map((slotId) => ({ slotId, mediaId: null, zoom: 1, offsetX: 0, offsetY: 0 }));
+    const slides = Array.from({ length: 10 }, (_, index) => ({
+      slideId: `scrapbook-page-${index + 1}`, caption: "",
+      ...(index === 0 ? { cutout: true, cutoutX: 0.4, cutoutY: 0.12, cutoutScale: 0.9 } : {}),
+      slots: slots([`page-photo-${index + 1}`, ...([2, 10].includes(index + 1) ? [`detail-photo-${index + 1}`] : [])]),
+    }));
+    const response = await app.handle(new Request(`http://localhost/trips/${trip.id}/collages`, {
+      method: "POST", headers: { "Content-Type": "application/json", Cookie: await sessionCookieFor(owner) },
+      body: JSON.stringify({ templateId: "scrapbook-journey-v1", title: "Scrapbook", document: {
+        version: 2, slides, sharedSlots: slots(Array.from({ length: 9 }, (_, index) => `seam-${index + 1}`)),
+      } }),
+    }));
+    expect(response.status).toBe(200);
+  });
+});

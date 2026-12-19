@@ -1,14 +1,16 @@
 "use client";
 
-import { ArrowLeft, ArrowUpRight, Images, Loader2, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Sparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { CollageTemplatePreview } from "./collage-template-preview";
+import { CollageTemplateCard } from "./collage-template-card";
 import { createCollage, listCollages, type CollageProject } from "@/lib/api/collages";
 import { listTripMedia, type TripMedia } from "@/lib/api/media";
-import { collageTemplates, collageTemplateById } from "@/lib/collage/templates";
+import { collageGalleryTemplates, collageTemplateById } from "@/lib/collage/templates";
+import { createCollageDocument, documentSlides } from "@/lib/collage/document";
 
 export function CollageGallery({ tripId }: { tripId: string }) {
   const router = useRouter();
@@ -35,12 +37,7 @@ export function CollageGallery({ tripId }: { tripId: string }) {
     try {
       const { project } = await createCollage(tripId, {
         templateId, title: template.name,
-        document: {
-          version: 1, caption: "",
-          slots: template.frames.map((frame) => ({
-            slotId: frame.id, mediaId: null, zoom: 1, offsetX: 0, offsetY: 0,
-          })),
-        },
+        document: createCollageDocument(template),
       });
       router.push(`/trips/${tripId}/collages/${project.id}`);
     } catch {
@@ -67,25 +64,20 @@ export function CollageGallery({ tripId }: { tripId: string }) {
           {projects.map((project) => {
             const template = collageTemplateById.get(project.templateId);
             if (!template) return null;
-            const filled = project.document.slots.filter((slot) => slot.mediaId).length;
+            const filled = documentSlides(project.document).reduce((count, slide) => count + slide.slots.filter((slot) => slot.mediaId).length, 0) + (project.document.version === 2 ? project.document.sharedSlots?.filter((slot) => slot.mediaId).length ?? 0 : 0);
+            const total = documentSlides(project.document).reduce((count, slide) => count + slide.slots.length, 0) + (template.sharedFrames?.length ?? 0);
             return <button key={project.id} type="button" onClick={() => router.push(`/trips/${tripId}/collages/${project.id}`)} className="group overflow-hidden rounded-2xl border bg-card text-left transition hover:border-primary hover:shadow-lg">
               <CollageTemplatePreview template={template} photos={photos} document={project.document} />
-              <div className="flex items-center justify-between gap-2 p-3"><span className="min-w-0"><strong className="block truncate text-sm">{project.title}</strong><span className="text-xs text-muted-foreground">{filled}/{template.frames.length} photos</span></span><ArrowUpRight className="size-4 shrink-0 text-muted-foreground group-hover:text-primary" /></div>
+              <div className="flex items-center justify-between gap-2 p-3"><span className="min-w-0"><strong className="block truncate text-sm">{project.title}</strong><span className="text-xs text-muted-foreground">{filled}/{total} photos · {template.slides?.length ?? 1} {template.slides ? "slides" : "image"}</span></span><ArrowUpRight className="size-4 shrink-0 text-muted-foreground group-hover:text-primary" /></div>
             </button>;
           })}
         </div>
       </section>}
       <section className="space-y-4">
         <div><p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">Start something new</p><h2 className="mt-1 text-xl font-semibold">Choose a template</h2>
-          <p className="mt-1 text-sm text-muted-foreground">These layouts make one image each. Carousel templates are coming later.</p></div>
+          <p className="mt-1 text-sm text-muted-foreground">Choose a swipeable story template and add your trip photos.</p></div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:gap-5">
-          {collageTemplates.map((template) => <article key={template.id} className="group overflow-hidden rounded-2xl border bg-card transition hover:border-primary hover:shadow-lg">
-            <div className="relative"><CollageTemplatePreview template={template} photos={photos} /><span className="absolute bottom-3 left-3 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white"><Images className="mr-1 inline size-3" /> {template.frames.length} photos</span></div>
-            <div className="space-y-2 p-3 sm:p-4"><h3 className="font-semibold">{template.name}</h3><p className="hidden min-h-10 text-sm text-muted-foreground sm:block">{template.description}</p>
-              <Button className="w-full" onClick={() => start(template.id)} disabled={creating !== null || photos.length === 0 || loading}>
-                {creating === template.id ? <Loader2 className="animate-spin" /> : <ArrowUpRight />} Use template
-              </Button></div>
-          </article>)}
+          {collageGalleryTemplates.map((template) => <CollageTemplateCard key={template.id} template={template} photos={photos} creating={creating === template.id} busy={creating !== null || loading} onUse={() => start(template.id)} />)}
         </div>
         {!loading && photos.length === 0 && <p className="rounded-xl border p-4 text-sm text-muted-foreground">Add photos to this trip to start a post.</p>}
       </section>

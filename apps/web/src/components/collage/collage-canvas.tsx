@@ -1,21 +1,29 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CollageDocument } from "@/lib/api/collages";
+import type { SingleCollageDocument } from "@/lib/api/collages";
 import { authorizeCollagePhotos, fetchCollagePhoto } from "@/lib/api/collages";
 import { renderCollagePreview } from "@/lib/collage/render";
-import { findCollageFrameAt, type CollageTemplate } from "@/lib/collage/templates";
+import { cutoutPerson } from "@/lib/collage/person-cutout";
+import { findCollageFrameAt, type CollageSlideTemplate, type PhotoFrame } from "@/lib/collage/templates";
+import type { CollageSlot } from "@/lib/api/collages";
 
-export function CollageCanvas({ tripId, template, collage, onSelectSlot }: {
+export function CollageCanvas({ tripId, template, collage, shared, onSelectSlot, onCutoutError }: {
   tripId: string;
-  template: CollageTemplate;
-  collage: CollageDocument;
+  template: CollageSlideTemplate;
+  collage: SingleCollageDocument;
+  shared?: { frames: readonly PhotoFrame[]; slots: readonly CollageSlot[]; slideIndex: number };
   onSelectSlot?: (slotId: string) => void;
+  onCutoutError?: (message: string) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imagesRef = useRef(new Map<string, HTMLImageElement>());
   const [imageRevision, setImageRevision] = useState(0);
-  const mediaIds = useMemo(() => [...new Set(collage.slots.map((slot) => slot.mediaId).filter((id): id is string => Boolean(id)))], [collage.slots]);
+  const cutoutsRef = useRef(new Map<string, ImageBitmap>());
+  const pendingCutouts = useRef(new Set<string>());
+  const [cutoutRevision, setCutoutRevision] = useState(0);
+  const [processingCutout, setProcessingCutout] = useState(false);
+  const mediaIds = useMemo(() => [...new Set([...collage.slots, ...(shared?.slots ?? [])].map((slot) => slot.mediaId).filter((id): id is string => Boolean(id)))], [collage.slots, shared?.slots]);
   const mediaKey = mediaIds.join(",");
 
   useEffect(() => {
@@ -51,25 +59,48 @@ export function CollageCanvas({ tripId, template, collage, onSelectSlot }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tripId, mediaKey]);
 
+  const cutoutId = collage.cutout ? collage.slots[0]?.mediaId : null;
   useEffect(() => {
-    if (canvasRef.current) renderCollagePreview(canvasRef.current, template, collage, imagesRef.current);
-  }, [template, collage, imageRevision]);
+    if (!cutoutId || (!template.art && !template.story && !template.id.startsWith("scrapbook-page-")) || cutoutsRef.current.has(cutoutId) || pendingCutouts.current.has(cutoutId)) return;
+    const image = imagesRef.current.get(cutoutId);
+    if (!image) return;
+    let active = true;
+    setProcessingCutout(true);
+    pendingCutouts.current.add(cutoutId);
+    cutoutPerson(image).then((bitmap) => {
+      if (!active) { bitmap.close(); return; }
+      cutoutsRef.current.set(cutoutId, bitmap);
+      setCutoutRevision((value) => value + 1);
+    }).catch((error) => { if (active) onCutoutError?.(error instanceof Error ? error.message : "Person cutout unavailable"); })
+      .finally(() => { pendingCutouts.current.delete(cutoutId); if (active) setProcessingCutout(false); });
+    return () => { active = false; setProcessingCutout(false); };
+  // Re-evaluate when the assigned source image finishes loading.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cutoutId, imageRevision, template.id]);
+
+  useEffect(() => () => { for (const cutout of cutoutsRef.current.values()) cutout.close(); }, []);
+
+  useEffect(() => {
+    if (canvasRef.current) renderCollagePreview(canvasRef.current, template, collage, imagesRef.current, shared, cutoutId ? cutoutsRef.current.get(cutoutId) : undefined);
+  }, [template, collage, imageRevision, shared, cutoutId, cutoutRevision]);
 
   function handleClick(event: React.MouseEvent<HTMLCanvasElement>) {
     if (!onSelectSlot) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
-    const frame = findCollageFrameAt(template, x, y);
+    const sharedFrame = shared && findCollageFrameAt({ ...template, frames: shared.frames.map((frame) => ({ ...frame, x: frame.x - shared.slideIndex })) }, x, y);
+    const frame = sharedFrame ?? findCollageFrameAt(template, x, y);
     if (frame) onSelectSlot(frame.id);
   }
 
-  return (
+  return <>
     <canvas
       ref={canvasRef}
       className={`block h-auto w-full rounded-xl shadow-lg ${onSelectSlot ? "cursor-pointer" : ""}`}
-      aria-label={`${template.name} collage preview`}
+      aria-label={`${template.id} collage preview`}
       onClick={handleClick}
     />
-  );
+    {processingCutout && <span className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/75 px-3 py-1.5 text-xs text-white">Lifting person from photo…</span>}
+  </>;
 }

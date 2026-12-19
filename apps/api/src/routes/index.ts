@@ -9,7 +9,8 @@ import { healthRoutes } from "./health.routes";
 import { inviteRoutes } from "./invite.routes";
 import { mediaRoutes } from "./media.routes";
 import { notificationRoutes } from "./notification.routes";
-import { reelRoutes } from "./reel.routes";
+// Remotion reels are paused while the image-collage feature is developed.
+// import { reelRoutes } from "./reel.routes";
 import { settlementRoutes } from "./settlement.routes";
 import { tripRoutes } from "./trip.routes";
 
@@ -22,7 +23,7 @@ export const routes = new Elysia()
   .use(collageRoutes)
   .use(notificationRoutes)
   .use(exportRoutes)
-  .use(reelRoutes)
+  // .use(reelRoutes)
   .use(expenseGroupRoutes)
   .use(expenseRoutes)
   .use(balanceRoutes)
