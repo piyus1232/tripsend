@@ -1,6 +1,7 @@
 "use client";
 
-import { AlertCircle, ImagePlus, Loader2 } from "lucide-react";
+import { AlertCircle, ImagePlus, Images, Loader2 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -11,7 +12,7 @@ import { PageHeader } from "@/components/shell/page-header";
 import { ExportTripButton } from "@/components/media/export-trip-button";
 import { MediaLightbox } from "@/components/media/media-lightbox";
 import { RecentlyUploadedRow } from "@/components/media/recently-uploaded-row";
-import { CreateReelDialog } from "@/components/media/create-reel-dialog";
+// import { CreateReelDialog } from "@/components/media/create-reel-dialog";
 import { TripMediaGallery } from "@/components/media/trip-media-gallery";
 import { useMediaUpload } from "@/components/media/use-media-upload";
 import { useTripMedia } from "@/components/media/use-trip-media";
@@ -31,6 +32,7 @@ export function TripMediaSection({
   isTripOwner: boolean;
 }) {
   const trip = useReadyTrip();
+  const router = useRouter();
   const [refreshKey, setRefreshKey] = useState(0);
   useMediaProcessed(tripId, () => setRefreshKey((key) => key + 1));
   const { state, removeMedia, removeMediaBulk, toggleFavorite } = useTripMedia(tripId, refreshKey);
@@ -39,7 +41,8 @@ export function TripMediaSection({
   );
   const inputRef = useRef<HTMLInputElement>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [reelMediaIds, setReelMediaIds] = useState<string[] | null>(null);
+  // Remotion reels are paused while the image-collage feature is developed.
+  // const [reelMediaIds, setReelMediaIds] = useState<string[] | null>(null);
 
   const inProgress = items.filter((item) => item.status !== "complete");
 
@@ -133,6 +136,7 @@ export function TripMediaSection({
         actions={
           <>
             {mediaCount !== null && mediaCount > 0 && <ExportTripButton tripId={tripId} />}
+            {state.status === "ready" && state.media.some((item) => item.mimeType.startsWith("image/")) && <Button type="button" variant="outline" onClick={() => router.push(`/trips/${tripId}/collages`)}><Images /> Create photo post</Button>}
             <Button type="button" variant="outline" onClick={() => inputRef.current?.click()}>
               <ImagePlus />
               Upload media
@@ -207,8 +211,9 @@ export function TripMediaSection({
             onDownload={handleDownload}
             onOpen={handleOpen}
             onUpload={() => inputRef.current?.click()}
-            onCreateReel={setReelMediaIds}
+            // onCreateReel={setReelMediaIds}
           />
+          {/* Remotion reel dialog retained for later re-enablement.
           {reelMediaIds !== null && (
             <CreateReelDialog
               tripId={tripId}
@@ -219,6 +224,7 @@ export function TripMediaSection({
               }}
             />
           )}
+          */}
           <MediaLightbox
             media={state.media}
             index={lightboxIndex}

@@ -3,6 +3,7 @@ export * from "./trip.model";
 export * from "./trip-member.model";
 export * from "./trip-invite.model";
 export * from "./trip-media.model";
+export * from "./collage-project.model";
 export * from "./trip-media-favorite.model";
 export * from "./notification.model";
 export * from "./media-export-job.model";
@@ -30,6 +31,7 @@ import { notifications } from "./notification.model";
 import { tripInvites } from "./trip-invite.model";
 import { tripMediaFavorites } from "./trip-media-favorite.model";
 import { tripMedia } from "./trip-media.model";
+import { collageProjects } from "./collage-project.model";
 import { tripMembers } from "./trip-member.model";
 import { trips } from "./trip.model";
 import { users } from "./user.model";
@@ -40,6 +42,7 @@ export const schema = {
   tripMembers,
   tripInvites,
   tripMedia,
+  collageProjects,
   tripMediaFavorites,
   notifications,
   mediaExportJobs,

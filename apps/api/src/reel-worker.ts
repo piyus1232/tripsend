@@ -8,11 +8,13 @@
  *   bun src/reel-worker.ts
  */
 import { stopBoss } from "@/queue/boss";
-import { startReelWorker } from "@/workers/reel.worker";
+// import { startReelWorker } from "@/workers/reel.worker";
 import { logger } from "@/utils/logger";
 
 async function main(): Promise<void> {
-  await startReelWorker();
+  // Remotion reels are paused while the image-collage feature is developed.
+  // await startReelWorker();
+  logger.info("Reel worker disabled: Remotion reels are paused");
 }
 
 let shuttingDown = false;
