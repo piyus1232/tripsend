@@ -29,6 +29,8 @@ export function CollageEditor({ tripId, projectId }: { tripId: string; projectId
   const lastSwipeAt = useRef(0);
   const [photoPickerOpen, setPhotoPickerOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const collageRef = useRef<CollageDocument | null>(null);
   const editRevision = useRef(0);
   const [busy, setBusy] = useState<"save" | "export" | "delete" | null>(null);
   const [loading, setLoading] = useState(true);
@@ -48,6 +50,30 @@ export function CollageEditor({ tripId, projectId }: { tripId: string; projectId
   const visibleShared = shared?.frames.filter((frame) => frame.x < activeSlide + 1 && frame.x + frame.width > activeSlide) ?? [];
   const filledCount = [...(page?.slots ?? []), ...(shared?.slots.filter((slot) => visibleShared.some((frame) => frame.id === slot.slotId)) ?? [])].filter((slot) => slot.mediaId && availableIds.has(slot.mediaId)).length;
 
+  useEffect(() => { collageRef.current = collage; }, [collage]);
+  useEffect(() => { dirtyRef.current = dirty; }, [dirty]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  useEffect(() => {
+    window.history.pushState({ collageEditGuard: projectId }, "", window.location.href);
+    let leaving = false;
+    const handleBack = () => {
+      if (leaving) return;
+      if (!dirtyRef.current || window.confirm("Leave without saving your changes?")) {
+        leaving = true;
+        window.history.back();
+      } else window.history.pushState({ collageEditGuard: projectId }, "", window.location.href);
+    };
+    window.addEventListener("popstate", handleBack);
+    return () => window.removeEventListener("popstate", handleBack);
+  }, [projectId]);
+
   useEffect(() => {
     let active = true;
     Promise.all([getCollage(tripId, projectId), listTripMedia(tripId)]).then(([result, media]) => {
@@ -56,6 +82,7 @@ export function CollageEditor({ tripId, projectId }: { tripId: string; projectId
       const draftTemplate = collageTemplateById.get(result.project.templateId);
       const document = draftTemplate ? ensureSharedSlots(draftTemplate, result.project.document) : result.project.document;
       setCollage(document);
+      collageRef.current = document;
       if (document !== result.project.document) setDirty(true);
       setPhotos(media.media.filter((item) => item.mimeType.startsWith("image/")));
       const first = documentSlides(document)[0];
@@ -65,20 +92,29 @@ export function CollageEditor({ tripId, projectId }: { tripId: string; projectId
     return () => { active = false; };
   }, [tripId, projectId]);
 
-  function changeSlot(patch: Partial<NonNullable<typeof selected>>) {
-    if (!selectedSlot || busy) return;
-    editRevision.current += 1;
-    setCollage((previous) => {
-      if (!previous) return previous;
-      if (previous.version === 1) return { ...previous, slots: previous.slots.map((slot) => slot.slotId === selectedSlot ? { ...slot, ...patch } : slot) };
-      if (previous.sharedSlots?.some((slot) => slot.slotId === selectedSlot)) return { ...previous, sharedSlots: previous.sharedSlots.map((slot) => slot.slotId === selectedSlot ? { ...slot, ...patch } : slot) };
+  function changeSlot(patch: Partial<NonNullable<typeof selected>>): boolean {
+    if (!selectedSlot || busy || !collageRef.current) return false;
+    const previous = collageRef.current;
+    let next: CollageDocument;
+    if (previous.version === 1) next = { ...previous, slots: previous.slots.map((slot) => slot.slotId === selectedSlot ? { ...slot, ...patch } : slot) };
+    else if (previous.sharedSlots?.some((slot) => slot.slotId === selectedSlot)) next = { ...previous, sharedSlots: previous.sharedSlots.map((slot) => slot.slotId === selectedSlot ? { ...slot, ...patch } : slot) };
+    else {
       const sourceShared = template?.sharedFrames?.filter((frame) => frame.sourceSlotId === selectedSlot) ?? [];
-      return { ...previous, sharedSlots: previous.sharedSlots?.map((slot) => sourceShared.some((frame) => frame.id === slot.slotId) && "mediaId" in patch ? { ...slot, mediaId: patch.mediaId ?? null } : slot),
+      next = { ...previous, sharedSlots: previous.sharedSlots?.map((slot) => sourceShared.some((frame) => frame.id === slot.slotId) && "mediaId" in patch ? { ...slot, mediaId: patch.mediaId ?? null } : slot),
         slides: previous.slides.map((slide, index) => index === activeSlide ? {
         ...slide, slots: slide.slots.map((slot) => slot.slotId === selectedSlot ? { ...slot, ...patch } : slot),
       } : slide) };
-    });
+    }
+    const allSlots = next.version === 1 ? next.slots : [...next.slides.flatMap((slide) => slide.slots), ...(next.sharedSlots ?? [])];
+    if (new Set(allSlots.map((slot) => slot.mediaId).filter(Boolean)).size > 20) {
+      toast.error("Use at most 20 different photos in a collage");
+      return false;
+    }
+    collageRef.current = next;
+    editRevision.current += 1;
+    setCollage(next);
     setDirty(true);
+    return true;
   }
 
   function changeCaption(value: string) {
@@ -190,7 +226,7 @@ export function CollageEditor({ tripId, projectId }: { tripId: string; projectId
   if (!project || !collage || !template || !page || !activeTemplate) return <p className="p-8 text-sm text-muted-foreground">This collage is unavailable.</p>;
 
   const photoChoices = photos.map((photo) => <button key={photo.id} type="button" disabled={!selectedSlot || busy !== null}
-    onClick={() => { changeSlot({ mediaId: photo.id, zoom: 1, offsetX: 0, offsetY: 0 }); setPhotoPickerOpen(false); }}
+    onClick={() => { if (changeSlot({ mediaId: photo.id, zoom: 1, offsetX: 0, offsetY: 0 })) setPhotoPickerOpen(false); }}
     className={`relative aspect-square overflow-hidden rounded-lg border-2 transition hover:border-primary disabled:opacity-50 ${selected?.mediaId === photo.id ? "border-primary" : "border-transparent"}`}
     aria-label={`Use ${photo.originalFilename}`}>
     {/* Signed media URLs are display-only; export fetches authenticated source bytes. */}

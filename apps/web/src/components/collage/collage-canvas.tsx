@@ -21,6 +21,8 @@ export function CollageCanvas({ tripId, template, collage, shared, onSelectSlot,
   const [imageRevision, setImageRevision] = useState(0);
   const cutoutsRef = useRef(new Map<string, ImageBitmap>());
   const pendingCutouts = useRef(new Set<string>());
+  const mounted = useRef(false);
+  const currentCutoutId = useRef<string | null>(null);
   const [cutoutRevision, setCutoutRevision] = useState(0);
   const [processingCutout, setProcessingCutout] = useState(false);
   const mediaIds = useMemo(() => [...new Set([...collage.slots, ...(shared?.slots ?? [])].map((slot) => slot.mediaId).filter((id): id is string => Boolean(id)))], [collage.slots, shared?.slots]);
@@ -60,25 +62,27 @@ export function CollageCanvas({ tripId, template, collage, shared, onSelectSlot,
   }, [tripId, mediaKey]);
 
   const cutoutId = collage.cutout ? collage.slots[0]?.mediaId : null;
+  useEffect(() => { currentCutoutId.current = cutoutId ?? null; }, [cutoutId]);
+  useEffect(() => {
+    mounted.current = true;
+    const cutouts = cutoutsRef.current;
+    return () => { mounted.current = false; for (const cutout of cutouts.values()) cutout.close(); cutouts.clear(); };
+  }, []);
   useEffect(() => {
     if (!cutoutId || (!template.art && !template.story && !template.id.startsWith("scrapbook-page-")) || cutoutsRef.current.has(cutoutId) || pendingCutouts.current.has(cutoutId)) return;
     const image = imagesRef.current.get(cutoutId);
     if (!image) return;
-    let active = true;
     setProcessingCutout(true);
     pendingCutouts.current.add(cutoutId);
     cutoutPerson(image).then((bitmap) => {
-      if (!active) { bitmap.close(); return; }
+      if (!mounted.current) { bitmap.close(); return; }
       cutoutsRef.current.set(cutoutId, bitmap);
       setCutoutRevision((value) => value + 1);
-    }).catch((error) => { if (active) onCutoutError?.(error instanceof Error ? error.message : "Person cutout unavailable"); })
-      .finally(() => { pendingCutouts.current.delete(cutoutId); if (active) setProcessingCutout(false); });
-    return () => { active = false; setProcessingCutout(false); };
+    }).catch((error) => { if (mounted.current && currentCutoutId.current === cutoutId) onCutoutError?.(error instanceof Error ? error.message : "Person cutout unavailable"); })
+      .finally(() => { pendingCutouts.current.delete(cutoutId); if (mounted.current && currentCutoutId.current === cutoutId) setProcessingCutout(false); });
   // Re-evaluate when the assigned source image finishes loading.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cutoutId, imageRevision, template.id]);
-
-  useEffect(() => () => { for (const cutout of cutoutsRef.current.values()) cutout.close(); }, []);
 
   useEffect(() => {
     if (canvasRef.current) renderCollagePreview(canvasRef.current, template, collage, imagesRef.current, shared, cutoutId ? cutoutsRef.current.get(cutoutId) : undefined);
